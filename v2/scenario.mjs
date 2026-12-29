@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { checkin, validate } from "./checkin.mjs";
 export async function scenario(
   browser,
-  { name, day, login = false, readOnly = false },
+  { name, day, login = false, readOnly = false, diagnostics = false },
   permit,
 ) {
   if (!/^\d{4}-\d\d-\d\d$/.test(day)) throw Error("day");
@@ -97,6 +97,26 @@ export async function scenario(
         armed = true;
       },
     );
+    // Only this synthetic fixture can produce an image. Never capture a
+    // redirect target or any page from a persistent account context.
+    if (
+      diagnostics &&
+      page.url() === url &&
+      !["CHECKED_IN", "CONFIRMED_DONE", "ALREADY_DONE"].includes(
+        validate(result),
+      )
+    ) {
+      try {
+        const png = await page.screenshot({
+          type: "png",
+          timeout: 1500,
+          clip: { x: 0, y: 0, width: 640, height: 320 },
+        });
+        if (png.length <= 192 * 1024) result.png = png.toString("base64");
+      } catch {
+        /* a missing screenshot must not change the business outcome */
+      }
+    }
     await page.close();
     return {
       ...result,

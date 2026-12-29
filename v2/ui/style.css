@@ -377,3 +377,33 @@ textarea {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+#attempts img {
+  display: block;
+  max-width: 100%;
+  margin-top: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+@media (max-width: 600px) {
+  html:lang(en) header button {
+    padding: 7px 5px;
+    font-size: 13px;
+  }
+  html:lang(en) strong {
+    font-size: 0;
+    gap: 0;
+  }
+  html:lang(en) strong i {
+    font-size: 16px;
+  }
+  .panel label {
+    flex-wrap: wrap;
+  }
+  .panel input,
+  .panel select {
+    max-width: 100%;
+  }
+  .panel code {
+    overflow-wrap: anywhere;
+  }
+}

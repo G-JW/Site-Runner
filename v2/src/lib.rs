@@ -15,3 +15,4 @@ pub mod soak;
 pub mod templates;
 #[cfg(test)]
 mod tests;
+pub mod update;

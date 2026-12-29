@@ -3,11 +3,20 @@ import { createInterface } from "node:readline";
 import { scenario } from "./scenario.mjs";
 const input = createInterface({ input: process.stdin });
 const lines = input[Symbol.asyncIterator]();
-let browser;
+let browser, source;
 async function execute(options, single = false) {
   const { id } = options;
+  const channel = options.browser ?? "msedge";
+  if (!["msedge", "chrome", "chromium"].includes(channel))
+    throw Error("invalid browser source");
+  const key = channel + ":" + !!options.headed;
+  if (browser && key !== source) {
+    await browser.close();
+    browser = undefined;
+  }
+  source = key;
   browser ??= await chromium.launch({
-    channel: "msedge",
+    channel: channel === "chromium" ? undefined : channel,
     headless: !options.headed,
     timeout: 10000,
   });

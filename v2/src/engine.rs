@@ -14,6 +14,11 @@ pub struct Task {
     pub source: String,
     pub catch_up: bool,
     pub adapter: String,
+    #[serde(default = "default_browser")]
+    pub browser: String,
+}
+pub fn default_browser() -> String {
+    "msedge".into()
 }
 impl Task {
     pub fn demo(name: &str, account: &str) -> Self {
@@ -28,6 +33,7 @@ impl Task {
             source: "demo".into(),
             catch_up: true,
             adapter: name.into(),
+            browser: default_browser(),
         }
     }
 }

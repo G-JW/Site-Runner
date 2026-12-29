@@ -24,7 +24,10 @@ use tauri_plugin_autostart::ManagerExt;
 
 enum Request {
     Schedule,
-    Clean(site_runner_lab::history::Preview),
+    Clean(
+        site_runner_lab::history::Preview,
+        Sender<Result<usize, String>>,
+    ),
     Wake,
     Agent(String),
     Permission(String, bool),
@@ -58,7 +61,11 @@ fn show(app: &AppHandle) -> tauri::Result<()> {
         w.unminimize()?;
         w.set_focus()?;
     } else {
-        WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
+        let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::default());
+        if std::env::args().any(|s| s == "--smoke") {
+            builder = builder.initialization_script("window.__LAB_SMOKE__=true;");
+        }
+        builder
             .visible(
                 !(std::env::args().any(|s| s == "--smoke")
                     && std::env::args().any(|s| s == "--cycles")),
@@ -76,6 +83,7 @@ fn status(app: AppHandle) -> Value {
     let core = app.state::<Core>();
     let mut s = core.status.lock().unwrap().clone();
     s["route"] = json!(core.route.lock().unwrap().take());
+    s["version"] = json!(site_runner_lab::update::VERSION);
     s["simulation"] = json!(core.settings.is_none() && !core.paused_channels);
     if core.paused_channels {
         s["error"]=json!("通知已暂停。请检查 channels.private.json 的权限、格式和 HTTPS 地址后重启。任务仍会运行。");
@@ -124,6 +132,31 @@ fn day_jobs(app: AppHandle, date: String) -> Result<Value, String> {
     details(&db, &date).map_err(|e| e.to_string())
 }
 #[tauri::command]
+async fn check_update() -> Result<Value, String> {
+    if std::env::args().any(|s| s == "--smoke") {
+        return Err("隔离测试不访问 GitHub".into());
+    }
+    tauri::async_runtime::spawn_blocking(|| {
+        site_runner_lab::update::check().map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+fn failure_image(app: AppHandle, id: i64, generation: i64) -> Result<String, String> {
+    let db = Connection::open_with_flags(
+        &app.state::<Core>().path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|e| e.to_string())?;
+    db.query_row(
+        "SELECT png FROM attempt_details WHERE job=? AND generation=? AND png IS NOT NULL",
+        [id, generation],
+        |r| r.get(0),
+    )
+    .map_err(|_| "截图已清理".into())
+}
+#[tauri::command]
 fn records(
     app: AppHandle,
     day: String,
@@ -139,9 +172,9 @@ fn records(
     site_runner_lab::history::page(&db, &day, &task, &status, index).map_err(|e| e.to_string())
 }
 #[tauri::command]
-fn cleanup(app: AppHandle, days: Option<i64>) -> Result<usize, String> {
+async fn cleanup(app: AppHandle, days: Option<i64>) -> Result<usize, String> {
     let core = app.state::<Core>();
-    let mut guard = core.preview.lock().unwrap();
+
     if let Some(days) = days {
         let db =
             Connection::open_with_flags(&core.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -149,13 +182,19 @@ fn cleanup(app: AppHandle, days: Option<i64>) -> Result<usize, String> {
         let plan =
             site_runner_lab::history::preview(&db, now(), days).map_err(|e| e.to_string())?;
         let n = plan.count();
-        *guard = Some(plan);
+        *core.preview.lock().unwrap() = Some(plan);
         Ok(n)
     } else {
+        let (reply, rx) = mpsc::channel();
+        let preview = core.preview.lock().unwrap().take().ok_or("请先预览")?;
         core.tx
-            .send(Request::Clean(guard.take().ok_or("请先预览")?))
+            .send(Request::Clean(preview, reply))
             .map_err(|_| "核心已退出")?;
-        Ok(0)
+        tauri::async_runtime::spawn_blocking(move || {
+            rx.recv().unwrap_or_else(|_| Err("核心已退出".into()))
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 }
 #[tauri::command]
@@ -238,8 +277,10 @@ fn publish(h: &AppHandle, db: &Connection, error: Option<String>) {
 }
 fn cycle(h: &AppHandle, db: &mut Connection, req: Option<Request>) -> engine::Result<u64> {
     match req {
-        Some(Request::Clean(preview)) => {
-            site_runner_lab::history::clean(db, &preview, now())?;
+        Some(Request::Clean(preview, reply)) => {
+            let _ = reply.send(
+                site_runner_lab::history::clean(db, &preview, now()).map_err(|e| e.to_string()),
+            );
         }
         Some(Request::Agent(id)) => {
             site_runner_lab::mailbox::process(db, &h.path().app_data_dir()?, &id)?
@@ -331,7 +372,14 @@ fn cycle(h: &AppHandle, db: &mut Connection, req: Option<Request>) -> engine::Re
     if !queued && due(db)?.is_none() {
         *h.state::<Core>().batch.lock().unwrap() = Batch::default();
     }
-    publish(h, db, None);
+    let error = if !queued && due(db)?.is_none() {
+        site_runner_lab::history::maintain(db, now())
+            .err()
+            .map(|_| "历史清理失败，设置中可关闭自动清理".to_string())
+    } else {
+        None
+    };
+    publish(h, db, error);
     if queued {
         return Ok(0);
     }
@@ -394,7 +442,12 @@ fn smoke_check(
     for _ in 0..100 {
         if h.state::<Core>().rendered.load(Ordering::SeqCst) && h.webview_windows().len() == 1 {
             let w = h.get_webview_window("main").unwrap();
-            w.eval(r#"document.querySelector('[data-view="log"]').click();Array.from(document.querySelectorAll('#messages .line')).find(n=>n.textContent.startsWith('电脑')).querySelector('button').click();document.querySelector('#summary .primary').click()"#)?;
+            w.eval(r#"(()=> {
+                document.querySelector('[data-view="log"]').click();
+                const notice=Array.from(document.querySelectorAll('#messages .line')).find(n=>n.textContent.startsWith('电脑'));
+                document.addEventListener('day-drawn',()=>document.querySelector('#summary .primary')?.click(),{once:true});
+                notice.querySelector('button').click();
+            })()"#)?;
             let request = rx.recv_timeout(Duration::from_secs(5))?;
             if !matches!(request, Request::Retry(_)) {
                 return Err("repair command missing".into());
@@ -464,8 +517,19 @@ fn main() {
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
-            action, status, startup, quit, rendered, catalog, records, cleanup, day_jobs,
-            templates, record_lab
+            check_update,
+            action,
+            status,
+            startup,
+            quit,
+            rendered,
+            catalog,
+            failure_image,
+            records,
+            cleanup,
+            day_jobs,
+            templates,
+            record_lab
         ])
         .setup(move |app| {
             let h = app.handle().clone();

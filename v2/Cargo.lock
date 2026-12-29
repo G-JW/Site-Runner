@@ -3283,6 +3283,7 @@ dependencies = [
  "mac-notification-sys",
  "notify-rust",
  "rusqlite",
+ "semver",
  "serde",
  "serde_json",
  "sha2",

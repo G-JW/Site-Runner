@@ -14,6 +14,8 @@ pub struct Site {
     pub name: String,
     pub group: String,
     pub adapter: String,
+    #[serde(default = "engine::default_browser")]
+    pub browser: String,
     pub profile: String,
     pub cron: String,
     pub enabled: bool,
@@ -24,12 +26,13 @@ impl Site {
         t.id = self.id.clone();
         t.group = self.group.clone();
         t.profile = self.profile.clone();
+        t.browser = self.browser.clone();
         t
     }
 }
 pub fn list(db: &Connection) -> Result<Vec<Site>> {
     let mut stmt = db.prepare(
-        "SELECT id,name,folder,adapter,profile,cron,enabled FROM catalog ORDER BY rowid",
+        "SELECT id,name,folder,adapter,profile,cron,enabled,coalesce((SELECT browser FROM browser_sources WHERE site=catalog.id),'msedge') FROM catalog ORDER BY rowid",
     )?;
     let rows = stmt
         .query_map([], |r| {
@@ -41,6 +44,7 @@ pub fn list(db: &Connection) -> Result<Vec<Site>> {
                 profile: r.get(4)?,
                 cron: r.get(5)?,
                 enabled: r.get(6)?,
+                browser: r.get(7)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -75,7 +79,8 @@ pub fn refresh(db: &Connection, s: &Site, ts: i64, daily: &Value) -> Result<()> 
     planner::revise(db, &t, ts, enabled)
 }
 fn put(db: &Connection, s: &mut Site) -> Result<()> {
-    if s.name.trim().is_empty()
+    if !matches!(s.browser.as_str(), "msedge" | "chrome" | "chromium")
+        || s.name.trim().is_empty()
         || s.profile.trim().is_empty()
         || [&s.name, &s.group, &s.profile]
             .iter()
@@ -114,8 +119,12 @@ fn put(db: &Connection, s: &mut Site) -> Result<()> {
         return Err("任务不存在".into());
     }
     db.execute(
-        "INSERT OR REPLACE INTO catalog VALUES(?,?,?,?,?,?,?)",
+        "INSERT INTO catalog VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,folder=excluded.folder,adapter=excluded.adapter,profile=excluded.profile,cron=excluded.cron,enabled=excluded.enabled",
         params![s.id, s.name, s.group, s.adapter, s.profile, s.cron, s.enabled],
+    )?;
+    db.execute(
+        "INSERT OR REPLACE INTO browser_sources VALUES(?,?)",
+        params![s.id, s.browser],
     )?;
     Ok(())
 }
@@ -131,6 +140,16 @@ pub fn save(db: &mut Connection, v: &Value) -> Result<String> {
     Ok(s.id)
 }
 pub fn edit(db: &mut Connection, op: &str, v: &Value) -> Result<()> {
+    if op == "retention" {
+        let days = if v["enabled"] == false {
+            None
+        } else if v["enabled"] == true {
+            Some(v["days"].as_i64().ok_or("无效天数")?)
+        } else {
+            return Err("请选择是否启用".into());
+        };
+        return crate::history::set_retention(db, days, runner::now());
+    }
     if op.starts_with("template_") {
         return crate::templates::edit(db, op, v);
     }

@@ -12,7 +12,7 @@ test("calendar navigation, drafts and responsive layout in Edge", async (t) => {
   page.on("pageerror", (e) => errors.push(e.message));
   await page.route("**/*", async (route) => {
     const file = new URL(route.request().url()).pathname.slice(1);
-    if (!["app.js", "style.css", "index.html"].includes(file))
+    if (!["app.js", "english.js", "style.css", "index.html"].includes(file))
       return route.abort();
     await route.fulfill({
       body: await readFile(new URL("../ui/" + file, import.meta.url)),
@@ -167,6 +167,25 @@ test("calendar navigation, drafts and responsive layout in Edge", async (t) => {
   await page.locator("[data-view=plans]").click();
   await page.getByText("恢复未保存的草稿").click();
   await expect(page.locator("[name=name]")).toHaveValue("测试任务");
+  await page.locator("#discard").click();
+  await page.locator("[data-view=settings]").click();
+  await page.locator("#language").selectOption("en");
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
+  await expect(page.locator("[data-view=plans]")).toHaveText("Automation");
+  await page.locator("#today").click();
+  await expect(page.locator("h1")).toHaveText("Done 2/3");
+  await page.locator("[data-view=plans]").click();
+  await expect(page.locator("#sites")).toContainText("示例");
+  await page.setViewportSize({ width: 390, height: 700 });
+  for (const view of ["home", "plans", "log", "settings"]) {
+    await page.locator("[data-view=" + view + "]").click();
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+      view,
+    ).toBeTruthy();
+  }
   expect(errors).toEqual([]);
 });
 

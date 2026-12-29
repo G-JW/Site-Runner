@@ -66,3 +66,28 @@ test("external one-shot wake claims due jobs only and releases the lock", async 
   assert.equal(summary.done, 1);
   assert.equal(summary.pending, 1);
 });
+test("failure screenshots stay in local history and out of CLI output", async (t) => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const root = mkdtempSync(join(tmpdir(), "lab-failure-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const r = spawnSync(
+    process.env.RUNNER_CTL || "target/debug/runnerctl",
+    ["--user-data", root, "--run-site", "login"],
+    { encoding: "utf8", timeout: 35000 },
+  );
+  assert.equal(r.status, 1, r.stderr);
+  assert.doesNotMatch(r.stdout, /iVBOR|png/);
+  const db = new DatabaseSync(join(root, "runner.sqlite"));
+  try {
+    const row = db.prepare("SELECT * FROM attempt_details").get();
+    assert.equal(row.clicks, 0);
+    assert.ok(row.png.startsWith("iVBORw0KGgo"));
+    db.exec("PRAGMA foreign_keys=ON;DELETE FROM attempts");
+    assert.equal(
+      db.prepare("SELECT count(*) n FROM attempt_details").get().n,
+      0,
+    );
+  } finally {
+    db.close();
+  }
+});

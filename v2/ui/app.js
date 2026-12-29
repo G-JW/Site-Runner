@@ -2,22 +2,69 @@ const {
   core: { invoke },
   event: { listen },
 } = window.__TAURI__;
+const prefs = window.__LAB_SMOKE__ ? { selected: "2000-01-01" } : localStorage;
 const el = (id) => document.getElementById(id);
+const english = prefs.language === "en";
+const locale = english ? "en" : "zh-CN";
+const tr = (key) => (english ? (window.englishLabels[key] ?? key) : key);
+document.documentElement.lang = locale;
+el("language").value = locale;
+el("language").onchange = () => {
+  prefs.language = el("language").value;
+  location.reload();
+};
+if (english) {
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  let node;
+  while ((node = walker.nextNode())) {
+    const key = node.nodeValue.trim().replace(/\s+/g, " ");
+    if (Object.hasOwn(window.englishLabels, key)) node.nodeValue = tr(key);
+  }
+  for (const e of document.querySelectorAll(
+    "[placeholder],[aria-label],[title]",
+  )) {
+    for (const key of ["placeholder", "aria-label", "title"])
+      if (e.hasAttribute(key)) e.setAttribute(key, tr(e.getAttribute(key)));
+  }
+}
 const pad = (n) => String(n).padStart(2, "0");
 const iso = (d) =>
   [d.getFullYear(), pad(d.getMonth() + 1), pad(d.getDate())].join("-");
 const time = (t) =>
-  new Date(t * 1000).toLocaleString("zh-CN", { hour12: false });
-const names = { done: "已签示例", ready: "可签示例", login: "登录示例" };
+  new Date(t * 1000).toLocaleString(english ? "en-GB" : "zh-CN", {
+    hour12: false,
+  });
+const names = {
+  done: tr("已签示例"),
+  ready: tr("可签示例"),
+  login: tr("登录示例"),
+};
 const codes = {
-  ALREADY_DONE: "今日已签到",
-  CHECKED_IN: "签到成功",
-  CONFIRMED_DONE: "已核对完成",
-  SUBMISSION_UNKNOWN: "可能已提交",
-  LOGIN_REQUIRED: "登录失效",
-  OFFLINE: "错过计划",
-  CANCELLED: "已停止",
-  BROWSER_UNAVAILABLE: "浏览器不可用",
+  ALREADY_DONE: tr("今日已签到"),
+  CHECKED_IN: tr("签到成功"),
+  CONFIRMED_DONE: tr("已核对完成"),
+  SUBMISSION_UNKNOWN: tr("可能已提交"),
+  LOGIN_REQUIRED: tr("登录失效"),
+  OFFLINE: tr("错过计划"),
+  CANCELLED: tr("已停止"),
+  BROWSER_UNAVAILABLE: tr("浏览器不可用"),
+  CHALLENGE_REQUIRED: tr("需要人工验证"),
+  ACCOUNT_MISMATCH: tr("账号不符"),
+  AUTH_UNKNOWN: tr("登录状态不明"),
+  TARGET_MISSING: tr("没有找到操作按钮"),
+  TARGET_AMBIGUOUS: tr("存在多个匹配按钮"),
+  STATE_UNKNOWN: tr("当天状态不明"),
+  STATE_CONFLICT: tr("状态证据冲突"),
+  NETWORK_ERROR: tr("网络异常"),
+  TIMEOUT: tr("任务超时"),
+  SITE_UNAVAILABLE: tr("站点不可用"),
+  UNEXPECTED_ORIGIN: tr("跳转超出允许范围"),
+  SITE_REJECTED: tr("站点拒绝提交"),
+  RATE_LIMITED: tr("站点限流"),
+  CONTRACT_INVALID: tr("返回格式异常"),
+  SCRIPT_ERROR: tr("脚本异常"),
+  PROFILE_BUSY: tr("档案占用"),
+  INTERRUPTED: tr("已中断"),
 };
 const make = (parent, tag, text, cls = "") => {
   const n = document.createElement(tag);
@@ -32,7 +79,7 @@ function button(p, text, fn, cls) {
   return b;
 }
 const scheme = matchMedia("(prefers-color-scheme: dark)");
-el("theme").value = localStorage.theme || "system";
+el("theme").value = prefs.theme || "system";
 function applyTheme() {
   const value = el("theme").value;
   document.documentElement.dataset.theme =
@@ -40,12 +87,12 @@ function applyTheme() {
 }
 scheme.onchange = applyTheme;
 el("theme").onchange = () => {
-  localStorage.theme = el("theme").value;
+  prefs.theme = el("theme").value;
   applyTheme();
 };
 applyTheme();
 let data,
-  selected = localStorage.selected,
+  selected = prefs.selected,
   active;
 function view(name) {
   if (name === "log" && data) loadPage();
@@ -57,7 +104,7 @@ function view(name) {
 for (const b of document.querySelectorAll("[data-view]"))
   b.onclick = () => view(b.dataset.view);
 function select(d) {
-  localStorage.selected = selected = d;
+  prefs.selected = selected = d;
   view("home");
   drawDay();
 }
@@ -69,6 +116,7 @@ async function drawDay() {
     if (token !== dayRequest) return;
     data.jobs = jobs;
     draw();
+    document.dispatchEvent(new CustomEvent("day-drawn", { detail: selected }));
   } catch (error) {
     if (token === dayRequest) el("notice").textContent = String(error);
   }
@@ -92,11 +140,15 @@ function draw() {
   const focus = document.activeElement.dataset.date;
   const start = new Date(selected + "T12:00:00");
   start.setDate(1);
-  el("label").textContent =
-    start.getFullYear() + " 年 " + (start.getMonth() + 1) + " 月";
+  el("label").textContent = english
+    ? start.toLocaleDateString("en", { month: "long", year: "numeric" })
+    : start.getFullYear() + " 年 " + (start.getMonth() + 1) + " 月";
   const grid = el("grid");
   grid.replaceChildren();
-  for (const w of "一二三四五六日") make(grid, "small", "周" + w);
+  for (const w of english
+    ? ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    : Array.from("一二三四五六日", (v) => "周" + v))
+    make(grid, "small", w);
   for (let i = 0; i < (start.getDay() + 6) % 7; i++) make(grid, "span", "");
   for (let i = 1; start.getDate() === i; i++, start.setDate(i)) {
     const key = iso(start),
@@ -116,20 +168,21 @@ function draw() {
     b.title =
       key +
       (s
-        ? " 完成 " +
+        ? tr(" 完成 ") +
           s.done +
           "/" +
           s.total +
-          "，失败 " +
+          tr("，失败 ") +
           s.failed +
-          "，待核对 " +
+          tr("，待核对 ") +
           s.unknown +
-          "，遗漏或停止 " +
+          tr("，遗漏或停止 ") +
           s.missed +
-          "，待运行或运行中 " +
+          tr("，待运行或运行中 ") +
           s.pending
-        : " 无计划");
-    if (!s && data.incomplete?.includes(key)) b.title = key + " 历史记录不全";
+        : tr(" 无计划"));
+    if (!s && data.incomplete?.includes(key))
+      b.title = key + tr(" 历史记录不全");
     b.setAttribute("aria-label", b.title);
     if (s)
       b.style.setProperty(
@@ -143,35 +196,36 @@ function draw() {
   const open = p.querySelector("details")?.open;
   p.replaceChildren();
   const today = selected === data.today;
-  make(p, "small", (today ? "今天 · " : "") + selected);
+  make(p, "small", (today ? tr("今天 · ") : "") + selected);
   if (!s) {
     make(
       p,
       "h1",
       data.incomplete?.includes(selected)
-        ? "历史记录不全"
+        ? tr("历史记录不全")
         : today
-          ? "今天没有计划"
-          : "这一天没有计划",
+          ? tr("今天没有计划")
+          : tr("这一天没有计划"),
     );
-    if (today) button(p, "安排模拟任务", () => view("plans"), "primary");
+    if (today) button(p, tr("安排模拟任务"), () => view("plans"), "primary");
     return;
   }
-  make(p, "h1", "完成 " + s.done + "/" + s.total);
+  make(p, "h1", tr("完成 ") + s.done + "/" + s.total);
   if (s.done === s.total)
     make(
       p,
       "p",
-      (today ? "今天" : "当天") +
-        "全部完成" +
-        (s.recovered ? " · " + s.recovered + " 项已恢复" : ""),
+      (today ? tr("今天") : tr("当天")) +
+        tr("全部完成") +
+        (s.recovered ? " · " + s.recovered + tr(" 项已恢复") : ""),
     );
-  if (s.next) make(p, "p", "下次计划 · " + time(s.next));
-  if (s.pending && !s.next) make(p, "p", "正在执行");
+  if (s.next) make(p, "p", tr("下次计划 · ") + time(s.next));
+  if (s.pending && !s.next) make(p, "p", tr("正在执行"));
   const jobs = data.jobs.filter(
     (j) => j.day === selected && !["trial", "manual"].includes(j.source),
   );
-  if (today && s.pending) button(p, "停止当前组剩余任务", () => action("stop"));
+  if (today && s.pending)
+    button(p, tr("停止当前组剩余任务"), () => action("stop"));
   const seen = new Set();
   for (const j of jobs.filter((j) =>
     ["unknown", "failed", "missed", "stopped"].includes(j.state),
@@ -190,7 +244,7 @@ function draw() {
     const line = make(
       p,
       "div",
-      (affected > 1 ? affected + " 项" : names[j.name] || j.name) +
+      (affected > 1 ? affected + tr(" 项") : names[j.name] || j.name) +
         " · " +
         (codes[j.code] || j.code),
       "line row",
@@ -198,7 +252,7 @@ function draw() {
     if (today && (j.code === "LOGIN_REQUIRED" || j.state === "unknown"))
       button(
         line,
-        j.state === "unknown" ? "核对结果" : "模拟重新登录",
+        j.state === "unknown" ? tr("核对结果") : tr("模拟重新登录"),
         () => action("retry", { id: j.id }),
         "primary",
       );
@@ -206,12 +260,12 @@ function draw() {
   if (s.done) {
     const d = make(p, "details", "");
     d.open = !!open;
-    make(d, "summary", "已完成 " + s.done + " 项");
+    make(d, "summary", tr("已完成 ") + s.done + tr(" 项"));
     for (const j of jobs.filter((j) => j.state === "done"))
       make(d, "p", (names[j.name] || j.name) + " · " + codes[j.code]);
   }
   make(p, "hr", "");
-  button(p, "查看尝试历史", () => {
+  button(p, tr("查看尝试历史"), () => {
     el("filterDay").value = selected;
     pageNo = 0;
     view("log");
@@ -232,16 +286,16 @@ function history() {
     const line = make(
       el("messages"),
       "div",
-      (m.channel === "desktop" ? "电脑" : "手机") + " · " + m.title,
+      (m.channel === "desktop" ? tr("电脑") : tr("手机")) + " · " + m.title,
       "line",
     );
     make(line, "p", m.body);
     const label = {
-      accepted: (mock ?? data.simulation) ? "模拟接收" : "已交给渠道",
-      failed: "未送达",
-      pending: "等待发送",
-      cancelled: "目的地已变更或停用",
-      sending: "发送中",
+      accepted: (mock ?? data.simulation) ? tr("模拟接收") : tr("已交给渠道"),
+      failed: tr("未送达"),
+      pending: tr("等待发送"),
+      cancelled: tr("目的地已变更或停用"),
+      sending: tr("发送中"),
     };
     make(
       line,
@@ -249,24 +303,24 @@ function history() {
       m.channel +
         " · " +
         label[state] +
-        " · 尝试 " +
+        tr(" · 尝试 ") +
         tries +
-        " 次" +
-        (attempted ? " · 最近投递 " + time(attempted) : "") +
+        tr(" 次") +
+        (attempted ? tr(" · 最近投递 ") + time(attempted) : "") +
         (response ? " · " + response : "") +
-        (uncertain ? " · 可能重复" : "") +
-        (state === "pending" && next ? " · 下次 " + time(next) : ""),
+        (uncertain ? tr(" · 可能重复") : "") +
+        (state === "pending" && next ? tr(" · 下次 ") + time(next) : ""),
     );
     if (state === "failed")
-      button(line, "仅重试消息", () =>
+      button(line, tr("仅重试消息"), () =>
         action("resend", { id: m.id, client: m.channel }),
       );
-    button(line, "查看 " + m.day, () => select(m.day));
+    button(line, tr("查看 ") + m.day, () => select(m.day));
   }
   const site = el("filterSite");
   const before = site.value;
   site.replaceChildren();
-  make(site, "option", "全部任务").value = "";
+  make(site, "option", tr("全部任务")).value = "";
   for (const s of data.sites) make(site, "option", s.name).value = s.id;
   site.value = before;
   if (!el("log").hidden) loadPage();
@@ -298,16 +352,70 @@ async function loadPage() {
       make(
         item,
         "small",
-        "第 " +
+        tr("第 ") +
           a.generation +
-          " 次 · " +
+          tr(" 次 · ") +
           a.source +
-          " · 写入 " +
-          (a.writes ?? "未知"),
+          tr(" · 写入 ") +
+          (a.writes ?? tr("未知")),
       );
+      if (a.stage) {
+        const stages = {
+          prepare: tr("准备"),
+          open: tr("访问"),
+          identify: tr("身份判断"),
+          inspect: tr("状态判断"),
+          prepareAction: tr("提交前复查"),
+          commit: tr("提交"),
+          verify: tr("核验"),
+          reconcile: tr("只读核对"),
+        };
+        make(
+          item,
+          "p",
+          (stages[a.stage] || a.stage) +
+            " · " +
+            (a.evidence === "daily-status"
+              ? tr("当日状态证据")
+              : tr("页面状态")) +
+            tr(" · 访问 ") +
+            a.opens +
+            tr(" 次 · 点击 ") +
+            a.clicks +
+            tr(" 次"),
+        );
+      }
+      if (a.code === "SUBMISSION_UNKNOWN")
+        make(item, "p", tr("可能已提交，请从日历核对当天状态，不要再次点击。"));
+      if (a.code === "LOGIN_REQUIRED")
+        make(item, "p", tr("请在日历恢复登录后复查。"));
+      if (a.image)
+        button(item, tr("查看模拟页截图"), async (e) => {
+          const b = e.currentTarget;
+          b.disabled = true;
+          try {
+            const png = await invoke("failure_image", {
+              id: a.id,
+              generation: a.generation,
+            });
+            const img = make(item, "img", "");
+            img.alt = tr("本地模拟页失败截图");
+            img.src = "data:image/png;base64," + png;
+            b.textContent = tr("收起截图");
+            b.disabled = false;
+            b.onclick = () => {
+              img.hidden = !img.hidden;
+              b.textContent = img.hidden
+                ? tr("查看模拟页截图")
+                : tr("收起截图");
+            };
+          } catch {
+            b.textContent = tr("截图已清理");
+          }
+        });
     }
-    if (!attempts.length) make(el("attempts"), "p", "没有匹配的尝试记录");
-    el("pageNo").textContent = "第 " + (pageNo + 1) + " 页";
+    if (!attempts.length) make(el("attempts"), "p", tr("没有匹配的尝试记录"));
+    el("pageNo").textContent = tr("第 ") + (pageNo + 1) + tr(" 页");
     el("earlier").disabled = pageNo === 0;
     el("more").disabled = attempts.length < 50;
   } catch (e) {
@@ -333,14 +441,36 @@ el("resetFilter").onclick = () => {
   pageNo = 0;
   loadPage();
 };
+let pendingRetention = null;
+el("autoClean").onclick = async () => {
+  const policy = data.retention,
+    days = el("keep").valueAsNumber;
+  if (!policy) {
+    if (!el("keep").reportValidity() || !Number.isInteger(days)) return;
+    if (pendingRetention !== days) {
+      pendingRetention = days;
+      el("autoClean").textContent =
+        tr("确认每天清理 ") + days + tr(" 天前的明细和截图");
+      return;
+    }
+  }
+  pendingRetention = null;
+  try {
+    await change("retention", { enabled: !policy, days });
+  } catch (error) {
+    el("cleanInfo").textContent = String(error);
+  }
+};
 el("keep").oninput = () => {
+  pendingRetention = null;
+  if (!data.retention) el("autoClean").textContent = tr("启用自动清理");
   el("clean").hidden = true;
   el("cleanInfo").textContent = "";
 };
 el("preview").onclick = async () => {
   try {
     const n = await invoke("cleanup", { days: el("keep").valueAsNumber });
-    el("cleanInfo").textContent = "可以清理 " + n + " 条尝试记录";
+    el("cleanInfo").textContent = tr("可以清理 ") + n + tr(" 条尝试记录");
     el("clean").hidden = n === 0;
   } catch (e) {
     el("cleanInfo").textContent = String(e);
@@ -349,8 +479,9 @@ el("preview").onclick = async () => {
 el("clean").onclick = async () => {
   el("clean").hidden = true;
   try {
-    await invoke("cleanup", { days: null });
-    el("cleanInfo").textContent = "已提交清理请求";
+    const count = await invoke("cleanup", { days: null });
+    el("cleanInfo").textContent =
+      tr("已清理 ") + count + tr(" 条记录及对应截图");
   } catch (e) {
     el("cleanInfo").textContent = String(e);
   }
@@ -359,35 +490,41 @@ async function refresh() {
   data = await invoke("status");
   el("notice").textContent = data.error || "";
   if (!data.today) return;
+  el("about").textContent =
+    "Site Runner Lab · " + (data.version || tr("本地验证版"));
   if (data.route) {
-    selected = localStorage.selected = data.route;
+    selected = prefs.selected = data.route;
     view("home");
   }
   selected ||= data.today;
   const live = data.simulation === false;
-  el("noticeHeading").textContent = live ? "通知投递" : "模拟通知";
+  el("noticeHeading").textContent = live ? tr("通知投递") : tr("模拟通知");
   el("routeInfo").textContent = live
-    ? "已启用渠道 · " + (data.routes.join("、") || "无")
-    : "仅记录模拟消息。未连接真实渠道。";
+    ? tr("已启用渠道 · ") + (data.routes.join("、") || tr("无"))
+    : tr("仅记录模拟消息。未连接真实渠道。");
   el("testRoutes").replaceChildren();
   for (const channel of data.routes || []) {
-    button(el("testRoutes"), (live ? "测试 " : "模拟测试 ") + channel, (e) => {
-      const b = e.currentTarget;
-      const send = () => {
-        b.disabled = true;
-        action("test_channel", { client: channel });
-        view("log");
-      };
-      if (!live) return send();
-      b.textContent = "确认向 " + channel + " 发送真实测试消息";
-      b.onclick = send;
-    });
+    button(
+      el("testRoutes"),
+      (live ? tr("测试 ") : tr("模拟测试 ")) + channel,
+      (e) => {
+        const b = e.currentTarget;
+        const send = () => {
+          b.disabled = true;
+          action("test_channel", { client: channel });
+          view("log");
+        };
+        if (!live) return send();
+        b.textContent = tr("确认向 ") + channel + tr(" 发送真实测试消息");
+        b.onclick = send;
+      },
+    );
   }
   el("foot").textContent = live
-    ? "本地模拟站点 · 通知按私有配置投递"
-    : "本地验证 · 仅模拟站点和通知";
+    ? tr("本地模拟站点 · 通知按私有配置投递")
+    : tr("本地验证 · 仅模拟站点和通知");
   if (!data.error && data.notices.some((n) => n.state === "failed"))
-    el("notice").textContent = "有通知未送达，请在记录中查看。";
+    el("notice").textContent = tr("有通知未送达，请在记录中查看。");
   for (const s of data.sites) names[s.id] = s.name;
   el("audit").replaceChildren();
   for (const row of data.audit || [])
@@ -400,8 +537,20 @@ async function refresh() {
         " · " +
         row.op +
         " · " +
-        (row.allowed ? "通过权限检查" : "拒绝"),
+        (row.allowed ? tr("通过权限检查") : tr("拒绝")),
     );
+  const policy = data.retention;
+  if (!pendingRetention)
+    el("autoClean").textContent = policy
+      ? tr("关闭自动清理")
+      : tr("启用自动清理");
+  el("retentionStatus").textContent = policy
+    ? tr("保留 ") +
+      policy.days +
+      tr(" 天 · 下次清理不早于 ") +
+      time(policy.next) +
+      (policy.last ? tr(" · 上次清理 ") + policy.removed + tr(" 条") : "")
+    : tr("自动清理已关闭");
   el("permissions").replaceChildren();
   for (const client of ["cli", "mcp"]) {
     const expires = data.permissions?.[client] || 0;
@@ -411,10 +560,10 @@ async function refresh() {
       "div",
       client.toUpperCase() +
         " · " +
-        (allowed ? "可提交草稿至 " + time(expires) : "只读"),
+        (allowed ? tr("可提交草稿至 ") + time(expires) : tr("只读")),
       "line row",
     );
-    button(row, allowed ? "撤销" : "授权 24 小时", () =>
+    button(row, allowed ? tr("撤销") : tr("授权 24 小时"), () =>
       action("permission", { client, enabled: !allowed }),
     );
   }
@@ -422,7 +571,7 @@ async function refresh() {
   await drawDay();
   history();
   el("drafts").replaceChildren();
-  if (!data.drafts.length) make(el("drafts"), "p", "暂无本地草稿");
+  if (!data.drafts.length) make(el("drafts"), "p", tr("暂无本地草稿"));
   for (const d of data.drafts) {
     const item = make(
       el("drafts"),
@@ -433,16 +582,20 @@ async function refresh() {
     make(
       item,
       "p",
-      "仅本机模拟档案。检查当日状态，最多点击一次签到，按当日完成标记核验。",
+      tr(
+        "仅本机模拟档案。检查当日状态，最多点击一次签到，按当日完成标记核验。",
+      ),
     );
     const [op, text] =
       d.stage === "active"
-        ? ["disable", "停止模拟计划"]
+        ? ["disable", tr("停止模拟计划")]
         : d.stage === "tested"
-          ? ["activate", "试运行通过，确认启用模拟计划"]
+          ? ["activate", tr("试运行通过，确认启用模拟计划")]
           : [
               "trial",
-              d.stage === "failed" ? "未通过，重新试运行" : "确认模拟试运行",
+              d.stage === "failed"
+                ? tr("未通过，重新试运行")
+                : tr("确认模拟试运行"),
             ];
     button(item, text, () => action(op, { id: d.row }));
   }
@@ -454,19 +607,19 @@ async function refresh() {
   }
   el("pause").disabled = !d.enabled;
   el("suspend").textContent = data.paused
-    ? "恢复全部自动计划"
-    : "暂停全部自动计划";
+    ? tr("恢复全部自动计划")
+    : tr("暂停全部自动计划");
   el("once").disabled = !!data.paused;
   el("pauseInfo").textContent = data.paused
-    ? "全部自动计划已暂停。已到期任务继续执行，恢复后跳过暂停期间的任务。"
+    ? tr("全部自动计划已暂停。已到期任务继续执行，恢复后跳过暂停期间的任务。")
     : "";
   if (data.paused && !el("notice").textContent)
-    el("notice").textContent = "自动计划已暂停，可在自动化页恢复。";
+    el("notice").textContent = tr("自动计划已暂停，可在自动化页恢复。");
   el("planStatus").textContent = data.paused
-    ? "自动计划已暂停"
+    ? tr("自动计划已暂停")
     : d.enabled
-      ? "每天 " + t + " 运行 · 关闭后按各任务计划运行"
-      : "未启用";
+      ? tr("每天 ") + t + tr(" 运行 · 关闭后按各任务计划运行")
+      : tr("未启用");
   await invoke("rendered", { done: data.days[data.today]?.done || 0 });
 }
 async function action(op, params = {}) {
@@ -503,43 +656,45 @@ async function check(enabled) {
   el("toggle").disabled = true;
   try {
     active = await invoke("startup", { enabled });
-    el("mode").textContent = active ? "登录自启已启用" : "登录自启未启用";
-    el("toggle").textContent = active ? "关闭自启" : "启用自启";
+    el("mode").textContent = active
+      ? tr("登录自启已启用")
+      : tr("登录自启未启用");
+    el("toggle").textContent = active ? tr("关闭自启") : tr("启用自启");
     el("toggle").disabled = false;
   } catch (e) {
     el("mode").textContent = String(e);
   }
 }
 el("later").onclick = () => {
-  localStorage.choice = "later";
+  prefs.choice = "later";
   view("home");
 };
 el("toggle").onclick = () => {
-  localStorage.choice = "chosen";
+  prefs.choice = "chosen";
   check(!active);
 };
-view(localStorage.choice ? "home" : "settings");
+view(prefs.choice ? "home" : "settings");
 check(null);
 
 const form = el("siteForm");
 const scenarios = {
-  ready: "可签到",
-  done: "已签到",
-  login: "未登录",
-  wrong: "账号不符",
-  challenge: "需要验证",
-  late: "延迟已签",
-  double: "重复按钮",
-  extra: "只有补签",
-  conflict: "状态冲突",
-  rate: "请求限流",
-  flaky: "短暂故障",
-  lost: "回执丢失",
-  offline: "提交断网",
-  rejected: "明确拒绝",
-  empty: "无业务证据",
-  midnight: "跨业务日",
-  redirect: "越界跳转",
+  ready: tr("可签到"),
+  done: tr("已签到"),
+  login: tr("未登录"),
+  wrong: tr("账号不符"),
+  challenge: tr("需要验证"),
+  late: tr("延迟已签"),
+  double: tr("重复按钮"),
+  extra: tr("只有补签"),
+  conflict: tr("状态冲突"),
+  rate: tr("请求限流"),
+  flaky: tr("短暂故障"),
+  lost: tr("回执丢失"),
+  offline: tr("提交断网"),
+  rejected: tr("明确拒绝"),
+  empty: tr("无业务证据"),
+  midnight: tr("跨业务日"),
+  redirect: tr("越界跳转"),
 };
 for (const [key, label] of Object.entries(scenarios))
   make(el("adapter"), "option", label).value = key;
@@ -550,6 +705,7 @@ function siteValue() {
   return value;
 }
 function edit(s) {
+  form.elements.browser.value = s.browser || "msedge";
   for (const [k, v] of Object.entries(s)) {
     if (k === "enabled") form.elements.enabled.checked = v;
     else if (form.elements.namedItem(k)) form.elements.namedItem(k).value = v;
@@ -566,9 +722,9 @@ function edit(s) {
 }
 el("policy").onchange = () =>
   (el("custom").hidden = el("policy").value !== "custom");
-form.oninput = () => (localStorage.draft = JSON.stringify(siteValue()));
+form.oninput = () => (prefs.draft = JSON.stringify(siteValue()));
 el("discard").onclick = () => {
-  delete localStorage.draft;
+  delete prefs.draft;
   el("editor").close();
 };
 el("new").onclick = () =>
@@ -576,6 +732,7 @@ el("new").onclick = () =>
     id: "",
     name: "",
     adapter: "ready",
+    browser: "msedge",
     profile: "",
     group: "",
     cron: "",
@@ -589,12 +746,12 @@ form.onsubmit = async (event) => {
   event.preventDefault();
   const value = siteValue();
   if (el("policy").value === "custom" && !value.cron.trim()) {
-    el("editError").textContent = "请填写 Cron";
+    el("editError").textContent = tr("请填写 Cron");
     return;
   }
   try {
     await change("save", value);
-    delete localStorage.draft;
+    delete prefs.draft;
     el("editor").close();
   } catch (e) {
     el("editError").textContent = String(e);
@@ -612,7 +769,7 @@ function filtered() {
 const pickedSites = new Set();
 function updateMove() {
   el("moveBar").hidden = !pickedSites.size;
-  el("moveSites").textContent = "移动 " + pickedSites.size + " 项";
+  el("moveSites").textContent = tr("移动 ") + pickedSites.size + tr(" 项");
 }
 el("clearSelection").onclick = () => {
   pickedSites.clear();
@@ -637,7 +794,7 @@ let submitting = false;
 async function runSelection(ids) {
   if (submitting) return;
   if (!ids.length) {
-    el("notice").textContent = "没有符合条件的任务";
+    el("notice").textContent = tr("没有符合条件的任务");
     return;
   }
   submitting = true;
@@ -666,9 +823,9 @@ function renderBatch() {
   const folder = el("batchFolder"),
     before = folder.value;
   folder.replaceChildren();
-  make(folder, "option", "全部分组").value = "";
+  make(folder, "option", tr("全部分组")).value = "";
   for (const name of new Set(data.sites.map((s) => s.group)))
-    make(folder, "option", name || "未分类").value = JSON.stringify(name);
+    make(folder, "option", name || tr("未分类")).value = JSON.stringify(name);
   folder.value = before;
   if (folder.selectedIndex < 0) folder.value = "";
   const p = el("batchProgress"),
@@ -687,21 +844,21 @@ function renderBatch() {
   make(
     p,
     "p",
-    "手动批次 · 成功 " +
+    tr("手动批次 · 成功 ") +
       s.done +
       "/" +
       s.attempted +
-      " 次尝试 · 失败 " +
+      tr(" 次尝试 · 失败 ") +
       s.failed.length +
-      " · 待核对 " +
+      tr(" · 待核对 ") +
       s.unknown +
-      " · 未开始 " +
+      tr(" · 未开始 ") +
       s.pending +
-      " · 已取消 " +
+      tr(" · 已取消 ") +
       s.cancelled,
   );
   if (s.pending)
-    button(p, "完成当前任务后停止", async (e) => {
+    button(p, tr("完成当前任务后停止"), async (e) => {
       e.currentTarget.disabled = true;
       try {
         await change("stop_batch", {});
@@ -710,7 +867,7 @@ function renderBatch() {
       }
     });
   else if (s.failed.length)
-    button(p, "重试失败项", () =>
+    button(p, tr("重试失败项"), () =>
       runSelection(
         s.failed.filter((id) => data.sites.some((t) => t.id === id)),
       ),
@@ -723,14 +880,14 @@ function renderSites() {
   updateMove();
   const p = el("sites");
   p.replaceChildren();
-  if (localStorage.draft)
-    button(p, "恢复未保存的草稿", () => edit(JSON.parse(localStorage.draft)));
+  if (prefs.draft)
+    button(p, tr("恢复未保存的草稿"), () => edit(JSON.parse(prefs.draft)));
   for (const s of filtered()) {
     const line = make(p, "div", "", "line row");
     const check = make(line, "input", "");
     check.type = "checkbox";
     check.checked = pickedSites.has(s.id);
-    check.setAttribute("aria-label", "选择 " + s.name);
+    check.setAttribute("aria-label", tr("选择 ") + s.name);
     check.onchange = () => {
       if (check.checked) pickedSites.add(s.id);
       else pickedSites.delete(s.id);
@@ -740,17 +897,17 @@ function renderSites() {
     make(
       info,
       "small",
-      (s.group || "未分类") +
+      (s.group || tr("未分类")) +
         " · " +
         scenarios[s.adapter] +
         " · " +
         (!s.enabled
-          ? "已停用"
+          ? tr("已停用")
           : data.daily.enabled
-            ? "全局每日"
+            ? tr("全局每日")
             : s.cron === "inherit"
-              ? "分组计划"
-              : s.cron || "仅手动"),
+              ? tr("分组计划")
+              : s.cron || tr("仅手动")),
     );
     const op = async (name, value) => {
       try {
@@ -759,22 +916,22 @@ function renderSites() {
         el("notice").textContent = String(e);
       }
     };
-    button(line, "运行", async (e) => {
+    button(line, tr("运行"), async (e) => {
       e.target.disabled = true;
       await op("manual", { id: s.id });
       view("log");
     });
-    button(line, s.enabled ? "停用" : "启用", () =>
+    button(line, s.enabled ? tr("停用") : tr("启用"), () =>
       op("save", { ...s, enabled: !s.enabled }),
     );
-    button(line, "编辑", () => edit(s));
-    button(line, "复制", () =>
-      edit({ ...s, id: "", name: s.name + " 副本", enabled: false }),
+    button(line, tr("编辑"), () => edit(s));
+    button(line, tr("复制"), () =>
+      edit({ ...s, id: "", name: s.name + tr(" 副本"), enabled: false }),
     );
     if (!["ready", "done", "login"].includes(s.id))
-      button(line, "删除", (e) => {
+      button(line, tr("删除"), (e) => {
         const b = e.target;
-        b.textContent = "确认删除";
+        b.textContent = tr("确认删除");
         b.onclick = () => op("remove", { id: s.id });
       });
   }
@@ -812,7 +969,11 @@ el("import").onclick = async () => {
 listen("changed", refresh).then(refresh);
 
 // Legacy templates remain inert. No source is sent to the scheduling worker.
-const fields = { name: "名称", description: "简介", instructions: "使用说明" };
+const fields = {
+  name: tr("名称"),
+  description: tr("简介"),
+  instructions: tr("使用说明"),
+};
 for (const [field, label] of Object.entries(fields)) {
   for (const lang of ["zh-CN", "en"]) {
     const row = make(el("translations"), "label", label + " · " + lang);
@@ -838,10 +999,12 @@ function openTemplate(item = {}) {
 el("source").oninput = () => {
   const value = el("source").value.trim();
   el("sourceNote").textContent = !value
-    ? "仅访问不会证明签到成功。"
+    ? tr("仅访问不会证明签到成功。")
     : !value.includes("export default")
-      ? "旧版脚本需要默认导出 run 函数。"
-      : "旧版按正常返回判定执行成功。请另行检查登录状态、当日状态和提交后的证据。";
+      ? tr("旧版脚本需要默认导出 run 函数。")
+      : tr(
+          "旧版按正常返回判定执行成功。请另行检查登录状态、当日状态和提交后的证据。",
+        );
 };
 el("templateForm").onsubmit = async (e) => {
   e.preventDefault();
@@ -865,7 +1028,7 @@ async function reloadTemplates() {
   el("templateText").value = "";
   el("templatePreview").replaceChildren();
   importFile = null;
-  el("restoreTemplates").textContent = "恢复六个默认模板";
+  el("restoreTemplates").textContent = tr("恢复六个默认模板");
   templates = await invoke("templates");
   const list = el("templateList");
   list.replaceChildren();
@@ -874,13 +1037,13 @@ async function reloadTemplates() {
     const check = make(row, "input", "");
     check.type = "checkbox";
     check.value = t.id;
-    check.setAttribute("aria-label", "导出 " + t.name["zh-CN"]);
-    const info = make(row, "div", t.name["zh-CN"], "info");
-    make(info, "small", t.description["zh-CN"]);
-    button(row, "编辑", () => openTemplate(t));
-    button(row, "复制", () => openTemplate({ ...t, id: "" }));
-    button(row, "删除", (e) => {
-      e.target.textContent = "确认删除";
+    check.setAttribute("aria-label", tr("导出 ") + t.name["zh-CN"]);
+    const info = make(row, "div", t.name[locale], "info");
+    make(info, "small", t.description[locale]);
+    button(row, tr("编辑"), () => openTemplate(t));
+    button(row, tr("复制"), () => openTemplate({ ...t, id: "" }));
+    button(row, tr("删除"), (e) => {
+      e.target.textContent = tr("确认删除");
       e.target.onclick = () => templateAction("template_remove", { id: t.id });
     });
   }
@@ -894,9 +1057,9 @@ async function templateAction(op, value) {
   }
 }
 el("restoreTemplates").onclick = (e) => {
-  if (e.target.textContent.includes("确认"))
+  if (e.target.textContent.includes(tr("确认")))
     return templateAction("template_restore", {});
-  e.target.textContent = "确认替换整个模板库（含自定义模板）";
+  e.target.textContent = tr("确认替换整个模板库（含自定义模板）");
 };
 el("library").onclick = async () => {
   el("templates").showModal();
@@ -912,11 +1075,12 @@ el("exportTemplates").onclick = () => {
     [...el("templateList").querySelectorAll(":checked")].map((x) => x.value),
   );
   if (!ids.size) {
-    el("templateNotice").textContent = "请先选择模板";
+    el("templateNotice").textContent = tr("请先选择模板");
     return;
   }
-  el("templateNotice").textContent =
-    "复制下方 JSON 即可导出。请先检查脚本中的私密信息。";
+  el("templateNotice").textContent = tr(
+    "复制下方 JSON 即可导出。请先检查脚本中的私密信息。",
+  );
   el("templateFile").hidden = false;
   el("templatePreview").replaceChildren();
   el("confirmTemplates").hidden = true;
@@ -935,8 +1099,9 @@ el("exportTemplates").onclick = () => {
   el("templateText").select();
 };
 el("importTemplates").onclick = () => {
-  el("templateNotice").textContent =
-    "粘贴模板文件内容，勾选要导入的条目。重名将自动编号。";
+  el("templateNotice").textContent = tr(
+    "粘贴模板文件内容，勾选要导入的条目。重名将自动编号。",
+  );
   el("templateFile").hidden = false;
   el("templateText").readOnly = false;
   el("templateText").value = "";
@@ -978,7 +1143,7 @@ el("templateText").oninput = () => {
     importFile = file;
     el("confirmTemplates").hidden = false;
   } catch {
-    preview.textContent = "请检查文件大小、版本、双语字段及脚本。";
+    preview.textContent = tr("请检查文件大小、版本、双语字段及脚本。");
   }
 };
 el("confirmTemplates").onclick = () =>
@@ -998,8 +1163,9 @@ function resetRecording() {
   if (recording) invoke("record_lab", { cancel: true }).catch(() => {});
   recorded = "";
   el("useRecording").hidden = true;
-  el("recordStatus").textContent =
-    "仅在模拟页操作，关闭录制浏览器结束。请勿输入个人信息。";
+  el("recordStatus").textContent = tr(
+    "仅在模拟页操作，关闭录制浏览器结束。请勿输入个人信息。",
+  );
 }
 el("templateEditor").onclose = resetRecording;
 el("recordLab").onclick = async () => {
@@ -1009,10 +1175,11 @@ el("recordLab").onclick = async () => {
   }
   recording = true;
   const epoch = ++recordEpoch;
-  el("recordLab").textContent = "取消录制";
+  el("recordLab").textContent = tr("取消录制");
   el("useRecording").hidden = true;
-  el("recordStatus").textContent =
-    "正在录制模拟页。关闭 Edge 录制窗口后可预览，原脚本将保留。";
+  el("recordStatus").textContent = tr(
+    "正在录制模拟页。关闭 Edge 录制窗口后可预览，原脚本将保留。",
+  );
   try {
     const script = await invoke("record_lab", { cancel: false });
     if (epoch === recordEpoch && el("templateEditor").open) {
@@ -1025,7 +1192,7 @@ el("recordLab").onclick = async () => {
       el("recordStatus").textContent = String(error);
   } finally {
     recording = false;
-    el("recordLab").textContent = "录制 Edge 模拟页";
+    el("recordLab").textContent = tr("录制 Edge 模拟页");
   }
 };
 el("useRecording").onclick = () => {
@@ -1033,4 +1200,21 @@ el("useRecording").onclick = () => {
   el("source").value = recorded;
   el("source").oninput();
   resetRecording();
+};
+
+el("updates").onclick = async () => {
+  const b = el("updates"),
+    label = el("updateResult");
+  b.disabled = true;
+  label.textContent = tr("正在查询 GitHub 发布信息…");
+  try {
+    const release = await invoke("check_update");
+    label.textContent = release.newer
+      ? tr("发现正式版 ") + release.version + tr("。请先查看迁移说明。")
+      : tr("未发现可升级的 2.x 正式版。");
+  } catch (e) {
+    label.textContent = String(e);
+  } finally {
+    b.disabled = false;
+  }
 };

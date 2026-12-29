@@ -124,6 +124,12 @@
     </section>
     <section id="settings" class="panel" hidden>
       <label
+        >语言 / Language<select id="language">
+          <option value="zh-CN">中文</option>
+          <option value="en">English</option>
+        </select></label
+      >
+      <label
         >外观<select id="theme">
           <option value="system">跟随系统</option>
           <option value="light">浅色</option>
@@ -173,6 +179,29 @@
         ><button id="clean" hidden>确认清理</button>
       </div>
       <p id="cleanInfo"></p>
+      <p id="retentionStatus"></p>
+      <button id="autoClean">启用自动清理</button>
+      <p>
+        自动清理默认关闭。启用一天后开始，仅在后台核心空闲时清理过期明细和对应截图。
+      </p>
+      <hr />
+      <h3 id="about">Site Runner Lab</h3>
+      <p>
+        本地验证版与 0.4.4 分开安装。只有点击下方按钮时才会连接 GitHub
+        检查版本。
+      </p>
+      <button id="updates">检查 2.x 正式版</button>
+      <p id="updateResult" role="status"></p>
+      <details>
+        <summary>手动更新与回退</summary>
+        <p>
+          在项目发布页查看迁移说明并核对版本、平台和签名。旧版安装器不适用于验证版。请保留旧版和独立档案，退出验证版后再按发布说明操作。
+        </p>
+        <code>https://github.com/G-JW/Site-Runner/releases</code>
+        <p>
+          若需回退，先暂停自动触发并核对当天的未决操作。恢复匹配的数据库和档案后，再启用一个版本的计划。
+        </p>
+      </details>
       <hr />
       <button id="quit">退出程序</button>
     </section>
@@ -184,6 +213,16 @@
       <input type="hidden" name="id" />
       <label>名称<input name="name" required maxlength="42" /></label>
       <label>场景<select name="adapter" id="adapter"></select></label>
+      <label
+        >浏览器<select name="browser">
+          <option value="msedge">Microsoft Edge</option>
+          <option value="chrome">Google Chrome</option>
+          <option value="chromium">托管 Chromium</option>
+        </select></label
+      >
+      <small
+        >仅使用所选且已安装的浏览器。不可用时不会自动换用其他来源。模拟页使用临时上下文。</small
+      >
       <label>档案别名<input name="profile" required maxlength="42" /></label>
       <small>相同档案按同一活动防重。需要独立测试时，请使用不同的别名。</small>
       <label
@@ -262,5 +301,6 @@
       ><button type="button" id="discardTemplate">放弃</button>
     </form>
   </dialog>
+  <script src="english.js"></script>
   <script src="app.js"></script>
 </html>

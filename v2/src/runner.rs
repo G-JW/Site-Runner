@@ -101,7 +101,7 @@ impl Batch {
         writeln!(
             input,
             "{}",
-            json!({"id":id,"headed":headed,"name":l.task.adapter,"day":l.business,"readOnly":l.prior.is_some(),"login":login})
+            json!({"id":id,"diagnostics":true,"browser":l.task.browser,"headed":headed,"name":l.task.adapter,"day":l.business,"readOnly":l.prior.is_some(),"login":login})
         )?;
         let deadline = Instant::now() + Duration::from_secs(35);
         let mut granted = false;
@@ -143,6 +143,10 @@ impl Batch {
                     }
                     _ => true,
                 };
+            if valid {
+                // A diagnostic is optional. The terminal transaction has priority.
+                let _ = crate::history::capture(db, l.id, l.generation, &v);
+            }
             return Ok((
                 if valid { code } else { "CONTRACT_INVALID" }.to_owned(),
                 writes,
@@ -223,4 +227,9 @@ impl Recorder {
         let value: Value = serde_json::from_slice(&output.stdout)?;
         Ok(value["script"].as_str().ok_or("录制无效")?.to_owned())
     }
+}
+
+pub fn portable(args: impl Iterator<Item = String>) -> Result<i32> {
+    let status = node_command("portable.mjs")?.args(args).status()?;
+    Ok(status.code().unwrap_or(1))
 }

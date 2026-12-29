@@ -7,6 +7,9 @@ use std::{
 fn main() -> engine::Result<()> {
     let mut args = std::env::args().skip(1);
     let mode = args.next().unwrap_or_default();
+    if mode == "portable" {
+        std::process::exit(site_runner_lab::runner::portable(args)?);
+    }
     if mode == "soak" {
         return site_runner_lab::soak::start(&PathBuf::from(
             args.next().ok_or("missing new directory")?,
@@ -15,6 +18,17 @@ fn main() -> engine::Result<()> {
     if mode.starts_with("--") {
         let code = oneshot()?;
         std::process::exit(code)
+    }
+    if matches!(mode.as_str(), "backup-lab" | "restore-lab") {
+        let source = PathBuf::from(args.next().ok_or("missing database")?);
+        let destination = PathBuf::from(args.next().ok_or("missing new directory")?);
+        if args.next().is_some() {
+            return Err("unexpected argument".into());
+        }
+        let report =
+            site_runner_lab::migration::snapshot_lab(&source, &destination, mode == "restore-lab")?;
+        println!("{report}");
+        return Ok(());
     }
     if mode == "shadow" || mode == "rollback" {
         let first = PathBuf::from(args.next().ok_or("missing path")?);

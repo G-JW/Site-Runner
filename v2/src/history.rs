@@ -3,13 +3,13 @@ use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 
 pub fn page(db: &Connection, day: &str, task: &str, status: &str, index: u32) -> Result<Value> {
-    let mut stmt=db.prepare("SELECT j.id,j.task,a.started,a.phase,a.code,a.writes,a.generation,json_extract(j.spec,'$.source')
- FROM attempts a JOIN jobs j ON j.id=a.job
+    let mut stmt=db.prepare("SELECT j.id,j.task,a.started,a.phase,a.code,a.writes,a.generation,json_extract(j.spec,'$.source'),d.stage,d.evidence,d.opens,d.clicks,d.png IS NOT NULL
+ FROM attempts a JOIN jobs j ON j.id=a.job LEFT JOIN attempt_details d ON d.job=a.job AND d.generation=a.generation
  WHERE (?1='' OR j.day=?1) AND (?2='' OR j.task=?2)
  AND (?3='' OR ?3=CASE WHEN a.code IN ('CHECKED_IN','ALREADY_DONE','CONFIRMED_DONE') THEN 'success'
  WHEN a.code='SUBMISSION_UNKNOWN' THEN 'unknown' WHEN a.ended IS NULL THEN 'running' ELSE 'failed' END)
  ORDER BY a.started DESC,a.job DESC,a.generation DESC LIMIT 50 OFFSET ?4")?;
-    let rows=stmt.query_map(params![day,task,status,i64::from(index)*50],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"time":r.get::<_,i64>(2)?,"phase":r.get::<_,String>(3)?,"code":r.get::<_,Option<String>>(4)?,"writes":r.get::<_,Option<i64>>(5)?,"generation":r.get::<_,i64>(6)?,"source":r.get::<_,String>(7)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let rows=stmt.query_map(params![day,task,status,i64::from(index)*50],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"time":r.get::<_,i64>(2)?,"phase":r.get::<_,String>(3)?,"code":r.get::<_,Option<String>>(4)?,"writes":r.get::<_,Option<i64>>(5)?,"generation":r.get::<_,i64>(6)?,"source":r.get::<_,String>(7)?,"stage":r.get::<_,Option<String>>(8)?,"evidence":r.get::<_,Option<String>>(9)?,"opens":r.get::<_,Option<i64>>(10)?,"clicks":r.get::<_,Option<i64>>(11)?,"image":r.get::<_,bool>(12)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(Value::Array(rows))
 }
 #[derive(PartialEq)]
@@ -47,4 +47,79 @@ pub fn clean(db: &Connection, p: &Preview, now: i64) -> Result<usize> {
     )?;
     tx.commit()?;
     Ok(n)
+}
+
+pub fn capture(db: &Connection, id: i64, generation: i64, v: &Value) -> Result<()> {
+    let stage = v["phase"].as_str().unwrap_or("");
+    let evidence = v["evidence"].as_str().unwrap_or("");
+    if !matches!(
+        stage,
+        "prepare"
+            | "open"
+            | "identify"
+            | "inspect"
+            | "commit"
+            | "verify"
+            | "reconcile"
+            | "prepareAction"
+    ) || !matches!(evidence, "page-state" | "daily-status")
+    {
+        return Err("未知诊断字段".into());
+    }
+    let image = v["png"].as_str().filter(|p| {
+        p.len() <= 262144
+            && p.starts_with("iVBORw0KGgo")
+            && p.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"+/=".contains(&c))
+    });
+    db.execute(
+        "INSERT INTO attempt_details VALUES(?,?,?,?,?,?,?)",
+        params![
+            id,
+            generation,
+            stage,
+            evidence,
+            v["opens"].as_i64().unwrap_or(0),
+            v["clicks"].as_i64().unwrap_or(0),
+            image
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn retention(db: &Connection) -> Result<Value> {
+    let value: String = db.query_row(
+        "SELECT coalesce((SELECT value FROM preferences WHERE name='retention'),'null')",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(serde_json::from_str(&value)?)
+}
+pub fn set_retention(db: &Connection, days: Option<i64>, ts: i64) -> Result<()> {
+    if let Some(days) = days {
+        if !(1..=3650).contains(&days) {
+            return Err("保留天数须在 1 至 3650 之间".into());
+        }
+        db.execute(
+            "INSERT OR REPLACE INTO preferences VALUES('retention',?)",
+            [json!({"days":days,"next":ts+86400}).to_string()],
+        )?;
+    } else {
+        db.execute("DELETE FROM preferences WHERE name='retention'", [])?;
+    }
+    Ok(())
+}
+pub fn maintain(db: &Connection, ts: i64) -> Result<usize> {
+    let policy = retention(db)?;
+    if policy.is_null() || policy["next"].as_i64().ok_or("清理时间无效")? > ts {
+        return Ok(0);
+    }
+    let days = policy["days"].as_i64().ok_or("保留天数无效")?;
+    let plan = preview(db, ts, days)?;
+    let count = clean(db, &plan, ts)?;
+    db.execute(
+        "INSERT OR REPLACE INTO preferences VALUES('retention',?)",
+        [json!({"days":days,"next":ts+86400,"last":ts,"removed":count}).to_string()],
+    )?;
+    Ok(count)
 }

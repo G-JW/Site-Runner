@@ -1,4 +1,5 @@
 // Assemble a local-only test bundle. This is intentionally outside the release pipeline.
+import { buildSync } from "esbuild";
 import { cpSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
@@ -24,6 +25,13 @@ for (const file of [
 ])
   cpSync(join("v2", file), join(assets, file));
 cpSync("src/main/recording/convert.ts", join(assets, "convert.ts"));
+buildSync({
+  platform: "node",
+  format: "esm",
+  bundle: true,
+  entryPoints: ["v2/portable.ts"],
+  outfile: join(assets, "portable.mjs"),
+});
 const playwright = realpathSync("node_modules/playwright");
 const core = dirname(
   createRequire(join(playwright, "index.js")).resolve(

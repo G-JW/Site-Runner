@@ -107,3 +107,49 @@ test("shadow a synthetic v6 WAL database and restore with automation paused", (t
   );
   restored.close();
 });
+test("private snapshot restores to a paused copy without replay or inherited permissions", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "lab-archive-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const call = (...args) =>
+    spawnSync(process.env.RUNNER_CTL || "target/debug/runnerctl", args, {
+      encoding: "utf8",
+    });
+  assert.equal(call("--list-sites", "--user-data", root).status, 0);
+  const src = join(root, "runner.sqlite"),
+    out = join(root, "archive"),
+    copy = join(root, "restored");
+  const db = new DatabaseSync(src);
+  db.exec(
+    "PRAGMA journal_mode=WAL;INSERT INTO permissions VALUES('cli',9999999999); INSERT INTO actions VALUES('fake-action',1,1,1,0); INSERT INTO preferences VALUES('retention','{}')",
+  );
+  const result = call("backup-lab", src, out);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(call("backup-lab", src, out).status, 1);
+  assert.equal(db.prepare("SELECT count(*) n FROM permissions").get().n, 1);
+  db.close();
+  const restored = call("restore-lab", join(out, "snapshot.sqlite"), copy);
+  assert.equal(restored.status, 0, restored.stderr);
+  assert.deepEqual(JSON.parse(restored.stdout), {
+    actions: 1,
+    unresolved: 1,
+    restoredPaused: true,
+  });
+  const snapshot = new DatabaseSync(join(copy, "runner.sqlite"));
+  assert.equal(
+    snapshot.prepare("SELECT count(*) n FROM permissions").get().n,
+    0,
+  );
+  assert.equal(
+    snapshot
+      .prepare("SELECT count(*) n FROM preferences WHERE name='paused_at'")
+      .get().n,
+    1,
+  );
+  assert.equal(
+    snapshot
+      .prepare("SELECT count(*) n FROM preferences WHERE name='retention'")
+      .get().n,
+    0,
+  );
+  snapshot.close();
+});

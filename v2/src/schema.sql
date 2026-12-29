@@ -40,3 +40,8 @@ CREATE TABLE IF NOT EXISTS delivery_payload(
  event INTEGER NOT NULL,channel TEXT NOT NULL,attempted INTEGER NOT NULL,message TEXT NOT NULL,
  PRIMARY KEY(event,channel),FOREIGN KEY(event,channel) REFERENCES deliveries(event,channel));
 CREATE TABLE IF NOT EXISTS manual_queue(position INTEGER PRIMARY KEY,task TEXT UNIQUE NOT NULL,job INTEGER REFERENCES jobs(id),cancelled INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS attempt_details(
+ job INTEGER,generation INTEGER,stage TEXT NOT NULL,evidence TEXT NOT NULL,opens INTEGER NOT NULL,
+ clicks INTEGER NOT NULL,png TEXT,PRIMARY KEY(job,generation),
+ FOREIGN KEY(job,generation) REFERENCES attempts(job,generation) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS browser_sources(site TEXT PRIMARY KEY REFERENCES catalog(id) ON DELETE CASCADE,browser TEXT NOT NULL CHECK(browser IN ('msedge','chrome','chromium')));

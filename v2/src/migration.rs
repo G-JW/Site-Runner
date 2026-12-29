@@ -192,3 +192,59 @@ fn legacy_settings(kind: &str, raw: &str) -> Option<crate::channels::Settings> {
     crate::channels::validate_settings(&c).ok()?;
     Some(c)
 }
+
+/// Private SQLite snapshots are intentionally separate from portable rules.
+/// Never replace the live DB. Restore only into a newly created directory.
+pub fn snapshot_lab(source: &Path, destination: &Path, restore: bool) -> Result<Value> {
+    let original = read(source)?;
+    for table in [
+        "actions",
+        "jobs",
+        "attempts",
+        "deliveries",
+        "catalog",
+        "versions",
+    ] {
+        if !original.table_exists(None, table)? {
+            return Err("请选择验证版数据库".into());
+        }
+    }
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(destination)?;
+    let name = if restore {
+        "runner.sqlite"
+    } else {
+        "snapshot.sqlite"
+    };
+    let mut target = copy(&original, &destination.join(name))?;
+    if restore {
+        init(&target)?;
+        crate::engine::recover(&mut target, crate::runner::now())?;
+        let tx = target.transaction()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO preferences VALUES('paused_at',?)",
+            [crate::runner::now()],
+        )?;
+        tx.execute("DELETE FROM jobs WHERE version IS NOT NULL AND state='pending' AND generation=0 AND due>?",[crate::runner::now()])?;
+        tx.execute_batch(
+            "DELETE FROM permissions;
+          DELETE FROM preferences WHERE name='retention';
+          UPDATE jobs SET state='stopped',code='CANCELLED' WHERE state='pending';
+          UPDATE deliveries SET state='cancelled' WHERE state IN ('pending','sending');
+          UPDATE channels SET enabled=0;",
+        )?;
+        tx.commit()?;
+        check(&target)?;
+    }
+    let (actions, unknown): (i64, i64) = target.query_row(
+        "SELECT count(*),count(*) FILTER(WHERE confirmed=0) FROM actions",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(json!({"restoredPaused":restore,"actions":actions,"unresolved":unknown}))
+}

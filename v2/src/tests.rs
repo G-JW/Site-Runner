@@ -885,3 +885,65 @@ fn manual_batch_stops_after_current_and_never_replays_queued_work() {
     recover(&mut db, 17).unwrap();
     assert!(!manual::busy(&db).unwrap());
 }
+#[test]
+fn browser_source_is_explicit_and_pinned_to_version() {
+    use crate::catalog;
+    let mut db = setup();
+    let mut input = serde_json::json!({"name":"A","group":"","adapter":"ready","enabled":true,"cron":"0 9 * * *","profile":"A"});
+    let id = catalog::save(&mut db, &input).unwrap();
+    assert_eq!(
+        catalog::list(&db).unwrap().last().unwrap().browser,
+        "msedge"
+    );
+    input["id"] = id.clone().into();
+    input["browser"] = "chrome".into();
+    catalog::save(&mut db, &input).unwrap();
+    input["browser"] = "arbitrary-path".into();
+    assert!(catalog::save(&mut db, &input).is_err());
+    let sources = db
+        .prepare("SELECT json_extract(spec,'$.browser') FROM versions WHERE task=? ORDER BY id")
+        .unwrap()
+        .query_map([id], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(sources, ["msedge", "chrome"]);
+}
+#[test]
+fn release_check_rejects_old_installers_and_draft_assets() {
+    use crate::update::assess;
+    for (tag, draft, allowed) in [
+        ("v0.4.4", false, false),
+        ("v2.0.0", false, true),
+        ("v2.1.0", true, false),
+        ("v2.1.0-rc.1", false, false),
+        ("v3.0.0", false, false),
+    ] {
+        let release = serde_json::json!({"tag_name":tag,"draft":draft,"prerelease":false,"html_url":"https://fixture.invalid/"});
+        let result = assess(&release).unwrap();
+        assert_eq!(result["newer"], allowed);
+        assert!(result.get("html_url").is_none());
+    }
+}
+#[test]
+fn retention_is_opt_in_delayed_and_excludes_unknown_attempts() {
+    use crate::history::*;
+    let mut db = setup();
+    for (i, code) in ["ALREADY_DONE", "SUBMISSION_UNKNOWN"].iter().enumerate() {
+        let id = add(&mut db, code, code, 1 + i as i64);
+        db.execute(
+            "INSERT INTO attempts VALUES(?,1,1,2,0,'final',?)",
+            rusqlite::params![id, code],
+        )
+        .unwrap();
+    }
+    assert_eq!(maintain(&db, 999999).unwrap(), 0);
+    assert!(set_retention(&db, Some(0), 10).is_err());
+    set_retention(&db, Some(1), 10).unwrap();
+    assert_eq!(maintain(&db, 86409).unwrap(), 0);
+    assert_eq!(maintain(&db, 86410).unwrap(), 1);
+    assert_eq!(count(&db, "attempts"), 1);
+    assert_eq!(retention(&db).unwrap()["removed"], 1);
+    set_retention(&db, None, 86411).unwrap();
+    assert!(retention(&db).unwrap().is_null());
+}
