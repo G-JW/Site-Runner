@@ -1,0 +1,144 @@
+use crate::engine::Result;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Deserialize;
+use serde_json::{json, Value};
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Draft {
+    version: String,
+    id: String,
+    expected: i64,
+    request: String,
+    name: String,
+    cron: String,
+}
+fn identifier(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+}
+pub fn call(db: &mut Connection, request: &Value) -> Result<Value> {
+    let args = &request["arguments"];
+    match request["name"].as_str() {
+        Some("contract") => Ok(serde_json::from_str(include_str!("../contract.json"))?),
+        Some("validate") | Some("save_draft") => {
+            let d: Draft = serde_json::from_value(args.clone()).map_err(|_| "invalid fields")?;
+            if !identifier(&d.id)
+                || !identifier(&d.request)
+                || d.version != "checkin/v2"
+                || !matches!(d.name.as_str(), "ready" | "login" | "done")
+                || d.expected < 0
+                || d.cron.len() > 64
+                || d.cron.split_whitespace().count() != 5
+                || d.cron.parse::<croner::Cron>().is_err()
+            {
+                return Err("invalid contract".into());
+            }
+            if request["name"] == "validate" {
+                return Ok(json!({"valid":true,"target":"loopback","enabled":false}));
+            }
+            let tx = db.transaction()?;
+            let saved = tx
+                .query_row(
+                    "SELECT body FROM drafts WHERE request=?",
+                    [&d.request],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?;
+            let body = args.to_string();
+            if let Some(saved) = saved {
+                if saved != body {
+                    return Err("idempotency conflict".into());
+                }
+            } else {
+                let revision: i64 = tx.query_row(
+                    "SELECT coalesce(max(revision),0) FROM drafts WHERE id=?",
+                    [&d.id],
+                    |r| r.get(0),
+                )?;
+                if revision != d.expected {
+                    return Err("revision conflict".into());
+                }
+                tx.execute(
+                    "INSERT INTO drafts(id,revision,request,body) VALUES(?,?,?,?)",
+                    params![d.id, revision + 1, d.request, body],
+                )?;
+            }
+            tx.commit()?;
+            Ok(json!({"id":d.id,"revision":d.expected+1,"enabled":false}))
+        }
+        _ => Err("permission denied".into()),
+    }
+}
+pub fn dispatch(db: &mut Connection, req: &Value, mcp: bool) -> Option<Value> {
+    if !mcp {
+        return Some(call(db, req).unwrap_or_else(|e| json!({"error":e.to_string()})));
+    }
+    let id = req.get("id")?;
+    let result = match req["method"].as_str() {
+        Some("initialize") => {
+            json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"Site Runner Lab","version":"2.0.0-alpha.0"}})
+        }
+        Some("ping") => json!({}),
+        Some("tools/list") => {
+            let schema = json!({"type":"object","properties":{"version":{"const":"checkin/v2"},"id":{"type":"string"},"request":{"type":"string"},"name":{"enum":["done","ready","login"]},"expected":{"type":"integer","minimum":0},"cron":{"type":"string"}},"required":["version","id","request","name","expected","cron"],"additionalProperties":false});
+            json!({"tools":[{"name":"contract","description":"Read restricted actions","inputSchema":{"type":"object"}},{"name":"validate","description":"Validate local simulation only","inputSchema":schema},{"name":"save_draft","description":"Save a disabled local simulation draft","inputSchema":schema}]})
+        }
+        Some("tools/call") => match call(db, &req["params"]) {
+            Ok(v) => json!({"content":[{"type":"text","text":v.to_string()}]}),
+            Err(e) => json!({"isError":true,"content":[{"type":"text","text":e.to_string()}]}),
+        },
+        _ => {
+            return Some(
+                json!({"id":id,"jsonrpc":"2.0","error":{"code":-32601,"message":"Method not found"}}),
+            )
+        }
+    };
+    Some(json!({"id":id,"jsonrpc":"2.0","result":result}))
+}
+
+/// This command is only registered with the desktop UI, never the MCP dispatcher.
+pub fn review(db: &mut Connection, row: i64, step: &str) -> Result<()> {
+    use crate::{engine, planner, runner};
+    let (body,stage):(String,String)=db.query_row("SELECT body,stage FROM drafts d WHERE rowid=? AND (stage='active' OR revision=(SELECT max(revision) FROM drafts WHERE id=d.id))",[row],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    let d: Draft = serde_json::from_str(&body)?;
+    let mut t = engine::Task::demo(&d.name, &d.name);
+    t.id = format!("draft-{}", d.id);
+    t.cron = d.cron;
+    t.source = "approved-mock".into();
+    t.zone = iana_time_zone::get_timezone()?;
+    t.site_zone = t.zone.clone();
+    let now = runner::now();
+    let next = match (step, stage.as_str()) {
+        ("trial", "disabled" | "failed") => {
+            let mut temp = Connection::open_in_memory()?;
+            engine::init(&temp)?;
+            let id = engine::schedule(&temp, &t, &crate::dashboard::day(now), now, now + 60)?;
+            runner::run(&mut temp, id, false)?;
+            if temp.query_row("SELECT state='done' FROM jobs", [], |r| r.get::<_, bool>(0))? {
+                "tested"
+            } else {
+                "failed"
+            }
+        }
+        ("activate", "tested") => {
+            planner::revise(db, &t, now, true)?;
+            db.execute(
+                "UPDATE drafts SET stage='superseded' WHERE id=? AND stage='active'",
+                [&d.id],
+            )?;
+            "active"
+        }
+        ("disable", "active") => {
+            planner::revise(db, &t, now, false)?;
+            "disabled"
+        }
+        _ => return Err("请检查草稿版本或先进行模拟试运行".into()),
+    };
+    db.execute(
+        "UPDATE drafts SET stage=? WHERE rowid=?",
+        params![next, row],
+    )?;
+    Ok(())
+}

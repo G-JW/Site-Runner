@@ -1,0 +1,109 @@
+use crate::engine::{insert, Result, Task};
+use chrono::{DateTime, Duration, TimeZone};
+use chrono_tz::Tz;
+use croner::Cron;
+use rusqlite::{params, Connection};
+
+pub fn revise(db: &mut Connection, task: &Task, now: i64, enabled: bool) -> Result<()> {
+    let _: Cron = task.cron.parse()?;
+    let _: Tz = task.zone.parse()?;
+    let _: Tz = task.site_zone.parse()?;
+    expand(db, now)?;
+    let tx = db.transaction()?;
+    tx.execute(
+        "UPDATE versions SET ends=? WHERE task=? AND ends IS NULL",
+        params![now, task.id],
+    )?;
+    tx.execute("DELETE FROM jobs WHERE version IS NOT NULL AND task=? AND due>? AND generation=0 AND state='pending'",params![task.id,now])?;
+    if enabled {
+        tx.execute(
+            "INSERT INTO versions(task,spec,starts,cursor) VALUES(?,?,?,?)",
+            params![task.id, serde_json::to_string(task)?, now, now],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+// Enumerate local wall-clock triggers so the repeated DST hour has one logical key.
+// The caller must finish expansion for all versions before it settles any day.
+pub fn expand(db: &mut Connection, now: i64) -> Result<()> {
+    let plans = db
+        .prepare("SELECT id,spec,cursor FROM versions WHERE ends IS NULL")?
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, spec, mut cursor) in plans {
+        let t: Task = serde_json::from_str(&spec)?;
+        let tz: Tz = t.zone.parse()?;
+        let cron: Cron = t.cron.parse()?;
+        let local = |ts| DateTime::from_timestamp(ts, 0).unwrap().with_timezone(&tz);
+        let end_day = local(now).date_naive() + Duration::days(2);
+        let end = tz
+            .from_local_datetime(&end_day.and_hms_opt(0, 0, 0).unwrap())
+            .earliest()
+            .ok_or("本地午夜不存在")?
+            .timestamp()
+            - 1;
+        while cursor < end {
+            let until = end.min(cursor + 3600);
+            let tx = db.transaction()?;
+            let mut at = local(cursor).naive_local().and_utc();
+            let limit = local(until)
+                .naive_local()
+                .and_utc()
+                .max(at + Duration::seconds(until - cursor));
+            while let Ok(next) = cron.find_next_occurrence(&at, false) {
+                if next > limit || next <= at {
+                    break;
+                }
+                at = next;
+                let wall = next.naive_utc();
+                let mut mapped = tz.from_local_datetime(&wall).earliest();
+                if mapped.is_none() {
+                    for offset in 1..=180 {
+                        mapped = tz
+                            .from_local_datetime(&(wall + Duration::minutes(offset)))
+                            .earliest();
+                        if mapped.is_some() {
+                            break;
+                        }
+                    }
+                }
+                let Some(time) = mapped else { continue };
+                let due = time.timestamp();
+                if due <= cursor || due > until {
+                    continue;
+                }
+                let cutoff = if !t.catch_up && time.naive_local() != wall {
+                    due - 1
+                } else if t.catch_up {
+                    due + 86400
+                } else {
+                    due + 59
+                };
+                insert(
+                    &tx,
+                    &t,
+                    &wall.date().to_string(),
+                    due,
+                    cutoff,
+                    Some(id),
+                    &wall.to_string(),
+                )?;
+            }
+            tx.execute(
+                "UPDATE versions SET cursor=? WHERE id=?",
+                params![until, id],
+            )?;
+            tx.commit()?;
+            cursor = until;
+        }
+    }
+    Ok(())
+}

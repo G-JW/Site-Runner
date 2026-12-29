@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Site Runner</title>
+  <link rel="stylesheet" href="style.css" />
+  <header>
+    <strong><i>✓</i> Site Runner</strong>
+    <nav>
+      <button data-view="home">首页</button
+      ><button data-view="plans">自动化</button
+      ><button data-view="log">记录</button>
+    </nav>
+    <button data-view="settings">设置</button>
+  </header>
+  <main>
+    <div id="notice" role="alert"></div>
+    <div id="home" class="panel">
+      <section>
+        <div class="row">
+          <h2 id="label"></h2>
+          <button id="prev" aria-label="上个月">‹</button
+          ><button id="next" aria-label="下个月">›</button
+          ><button id="today">今天</button>
+        </div>
+        <div id="grid"></div>
+        <div class="legend">
+          <span>🟢 全部成功</span><span>🟠 部分失败</span
+          ><span>🔴 全部失败</span><span>◌ 待核对或遗漏</span>
+        </div>
+      </section>
+      <section id="summary" aria-live="polite"></section>
+    </div>
+    <section id="plans" class="panel" hidden>
+      <h2>模拟自动化</h2>
+      <p>
+        在本机测试已签到、可签到和登录失效三种状态。测试使用独立档案，不会访问真实站点。
+      </p>
+      <div class="row">
+        <button class="primary" id="once">5 秒后运行一次</button>
+      </div>
+      <hr />
+      <h3>每日模拟计划</h3>
+      <div class="row">
+        <input type="time" id="time" required /><button id="save">
+          启用并保存</button
+        ><button id="pause">暂停</button>
+      </div>
+      <p id="planStatus"></p>
+      <hr />
+      <h3>Agent 草稿</h3>
+      <div id="drafts"></div>
+    </section>
+    <section id="log" class="panel" hidden>
+      <h2>模拟通知</h2>
+      <div id="messages"></div>
+      <h2>尝试历史</h2>
+      <div id="attempts"></div>
+    </section>
+    <section id="settings" class="panel" hidden>
+      <h2>后台运行</h2>
+      <p>关窗后计划继续，退出程序才会停止。推荐登录系统后在后台启动。</p>
+      <div class="row">
+        <span id="mode"></span><button id="toggle" disabled>更改</button
+        ><button id="later">暂不</button>
+      </div>
+      <hr />
+      <h3>通知</h3>
+      <p>验证程序仅记录模拟桌面和手机消息，未连接真实渠道。</p>
+      <button id="quit">退出程序</button>
+    </section>
+    <footer>本地验证 · 仅模拟站点和通知</footer>
+  </main>
+  <script src="app.js"></script>
+</html>

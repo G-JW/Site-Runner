@@ -1,0 +1,16 @@
+{
+  "productName": "Site Runner Lab",
+  "identifier": "com.siterunner.lab",
+  "build": { "frontendDist": "ui" },
+  "app": {
+    "windows": [],
+    "withGlobalTauri": true,
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["../assets/branding/icon-128.png", "../assets/branding/icon.ico"]
+  }
+}

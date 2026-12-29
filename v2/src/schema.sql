@@ -1,0 +1,29 @@
+PRAGMA foreign_keys=ON;
+PRAGMA synchronous=FULL;
+CREATE TABLE IF NOT EXISTS versions(
+ id INTEGER PRIMARY KEY,task TEXT NOT NULL,spec TEXT NOT NULL,starts INTEGER NOT NULL,ends INTEGER,cursor INTEGER NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS current_plan ON versions(task) WHERE ends IS NULL;
+CREATE TABLE IF NOT EXISTS jobs(
+ id INTEGER PRIMARY KEY,task TEXT NOT NULL,spec TEXT NOT NULL,version INTEGER REFERENCES versions,
+ day TEXT NOT NULL,due INTEGER NOT NULL,cutoff INTEGER NOT NULL,logical TEXT NOT NULL,
+ state TEXT DEFAULT 'pending',code TEXT DEFAULT '',generation INTEGER DEFAULT 0,deadline INTEGER,
+ repaired INTEGER DEFAULT 0,UNIQUE(task,logical));
+CREATE INDEX IF NOT EXISTS pending ON jobs(state,due);
+CREATE INDEX IF NOT EXISTS by_day ON jobs(day);
+CREATE TABLE IF NOT EXISTS attempts(
+ job INTEGER REFERENCES jobs,generation INTEGER,started INTEGER,ended INTEGER,writes INTEGER,phase TEXT,code TEXT,
+ PRIMARY KEY(job,generation));
+CREATE TABLE IF NOT EXISTS actions(
+ key TEXT PRIMARY KEY,job INTEGER,generation INTEGER,stamp INTEGER,confirmed INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS events(
+ id INTEGER PRIMARY KEY,day TEXT,kind TEXT,scope TEXT,reason TEXT,snapshot TEXT,created INTEGER,resolved INTEGER DEFAULT 0);
+CREATE UNIQUE INDEX IF NOT EXISTS one_report ON events(day) WHERE kind='daily';
+CREATE UNIQUE INDEX IF NOT EXISTS incident ON events(scope,reason) WHERE kind='alert' AND resolved=0;
+CREATE TABLE IF NOT EXISTS channels(id TEXT PRIMARY KEY,kind TEXT,revision INTEGER,enabled INTEGER);
+INSERT OR IGNORE INTO channels VALUES('desktop','desktop',1,1),('mobile','mock',1,1);
+CREATE TABLE IF NOT EXISTS deliveries(
+ event INTEGER REFERENCES events,channel TEXT,revision INTEGER,state TEXT DEFAULT 'pending',
+ tries INTEGER DEFAULT 0,next_try INTEGER DEFAULT 0,response INTEGER,uncertain INTEGER DEFAULT 0,
+ PRIMARY KEY(event,channel));
+CREATE TABLE IF NOT EXISTS preferences(name TEXT PRIMARY KEY,value TEXT);
+CREATE TABLE IF NOT EXISTS drafts(id TEXT,revision INTEGER,request TEXT UNIQUE,body TEXT,stage TEXT DEFAULT 'disabled',PRIMARY KEY(id,revision));

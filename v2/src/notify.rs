@@ -1,0 +1,142 @@
+use crate::engine::Result;
+use chrono::{Datelike, NaiveDate};
+use rusqlite::{params, Connection};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::time::Duration;
+
+#[derive(Serialize, Debug)]
+pub struct Message {
+    pub id: i64,
+    pub day: String,
+    pub channel: String,
+    pub kind: String,
+    pub title: String,
+    pub body: String,
+}
+pub fn message(
+    id: i64,
+    channel: String,
+    kind: String,
+    code: &str,
+    s: &Value,
+    resolved: bool,
+    delayed: bool,
+) -> Result<Message> {
+    let day = s["day"].as_str().ok_or("missing day")?.to_string();
+    let date: NaiveDate = day.parse()?;
+    let n = s["total"].as_i64().unwrap_or_default();
+    let done = s["done"].as_i64().unwrap_or_default();
+    let (title, mut body) = if kind == "daily" {
+        let prefix = if n > 0 && done == n {
+            "【已完成】"
+        } else {
+            "【有问题】"
+        };
+        (format!("{prefix}Site Runner · {done}/{n} · {} 月 {} 日",date.month(),date.day()),format!("完成 {done} 项（原本已签到 {} 项，已恢复 {} 项），失败 {} 项，待核对 {} 项，遗漏或停止 {} 项。",s["already"],s["recovered"],s["failed"],s["unknown"],s["missed"]))
+    } else {
+        let (reason, hint) = match code {
+            "LOGIN_REQUIRED" => ("登录失效", "请重新登录并复查。"),
+            "SUBMISSION_UNKNOWN" => ("待核对", "可能已提交，请先核对结果。"),
+            "OFFLINE" => ("错过计划", "请检查设备运行状态。"),
+            "CHALLENGE_REQUIRED" => ("需要验证", "请打开应用完成人工验证。"),
+            _ => ("执行异常", "请打开应用查看。"),
+        };
+        (
+            format!("【有问题】Site Runner · {reason}"),
+            if resolved {
+                "延迟送达，现已恢复。".into()
+            } else {
+                format!("{day} · {hint}")
+            },
+        )
+    };
+    if delayed && !resolved {
+        body.insert_str(0, "延迟送达 · ")
+    }
+    Ok(Message {
+        id,
+        day,
+        channel,
+        kind,
+        title,
+        body,
+    })
+}
+
+pub fn drain(
+    db: &mut Connection,
+    now: i64,
+    mut send: impl FnMut(&Message) -> (u16, Option<i64>),
+) -> Result<()> {
+    db.execute_batch("UPDATE deliveries SET state='cancelled' WHERE state='pending' AND NOT EXISTS(SELECT 1 FROM channels c WHERE c.id=deliveries.channel AND c.enabled AND c.revision=deliveries.revision)")?;
+    let queue=db.prepare("SELECT e.id,d.channel,e.kind,e.reason,e.snapshot,e.resolved,e.created,d.tries FROM deliveries d JOIN events e ON e.id=d.event WHERE d.state='pending' AND d.next_try<=? ORDER BY e.kind='daily',e.id,d.channel LIMIT 100")?.query_map([now],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,bool>(5)?,r.get::<_,i64>(6)?,r.get::<_,usize>(7)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, channel, kind, code, snapshot, resolved, created, tries) in queue {
+        let m = message(
+            id,
+            channel,
+            kind,
+            &code,
+            &serde_json::from_str(&snapshot)?,
+            resolved,
+            now - created > 60,
+        )?;
+        if tries > 0 && now - created >= 86400 {
+            db.execute(
+                "UPDATE deliveries SET state='failed' WHERE event=? AND channel=?",
+                params![id, m.channel],
+            )?;
+            continue;
+        }
+        if db.execute("UPDATE deliveries SET state='sending',tries=tries+1 WHERE event=? AND channel=? AND state='pending'",params![id,m.channel])?==0{continue}
+        let (status, retry) = send(&m);
+        let delay = retry
+            .unwrap_or([30, 120, 600, 3600, 21600][tries.min(4)])
+            .clamp(1, 86400);
+        let state = match status {
+            200..=299 => "accepted",
+            0 | 408 | 429 | 500..=599 if now + delay < created + 86400 => "pending",
+            _ => "failed",
+        };
+        db.execute("UPDATE deliveries SET state=?,response=?,next_try=?,uncertain=max(uncertain,?) WHERE event=? AND channel=?",params![state,status,now+delay,status==0,id,m.channel])?;
+    }
+    Ok(())
+}
+
+pub enum Endpoint<'a> {
+    Ntfy { root: &'a str, topic: &'a str },
+    Webhook(&'a str),
+}
+pub fn post(m: &Message, destination: Endpoint, token: Option<&str>) -> (u16, Option<i64>) {
+    let (url, body) = match destination {
+        Endpoint::Ntfy { root, topic } => (
+            format!("{}/", root.trim_end_matches('/')),
+            json!({"topic":topic,"title":m.title,"message":m.body,"priority":if m.kind=="alert"{4}else{3}}),
+        ),
+        Endpoint::Webhook(url) => (url.into(), json!({"version":2,"event":m})),
+    };
+    if !(url.starts_with("https://") || url.starts_with("http://127.0.0.1:")) {
+        return (400, None);
+    }
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(15)))
+        .build()
+        .into();
+    let mut req = agent
+        .post(&url)
+        .header("Idempotency-Key", format!("{}-{}", m.id, m.channel));
+    if let Some(token) = token {
+        req = req.header("Authorization", format!("Bearer {token}"))
+    }
+    match req.send_json(body) {
+        Ok(r) => (
+            r.status().as_u16(),
+            r.headers()
+                .get("retry-after")
+                .and_then(|h| h.to_str().ok()?.parse().ok()),
+        ),
+        Err(_) => (0, None),
+    }
+}

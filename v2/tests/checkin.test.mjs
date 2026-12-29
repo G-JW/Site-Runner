@@ -1,0 +1,44 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { chromium } from "playwright";
+import { scenario } from "../scenario.mjs";
+import { validate } from "../checkin.mjs";
+test("evidence and request matrix", { timeout: 90000 }, async (t) => {
+  const browser = await chromium.launch({ channel: "msedge" });
+  t.after(() => browser.close());
+  for (const [name, code, writes = 0] of [
+    ["login", "LOGIN_REQUIRED"],
+    ["wrong", "ACCOUNT_MISMATCH"],
+    ["challenge", "CHALLENGE_REQUIRED"],
+    ["done", "ALREADY_DONE"],
+    ["late", "ALREADY_DONE"],
+    ["ready", "CHECKED_IN", 1],
+    ["double", "TARGET_AMBIGUOUS"],
+    ["extra", "TARGET_MISSING"],
+    ["conflict", "STATE_CONFLICT"],
+    ["rate", "RATE_LIMITED"],
+    ["flaky", "CHECKED_IN", 1],
+    ["lost", "CONFIRMED_DONE", 1],
+    ["offline", "SUBMISSION_UNKNOWN", 1],
+    ["rejected", "SITE_REJECTED", 1],
+    ["empty", "SUBMISSION_UNKNOWN", 1],
+    ["midnight", "STATE_UNKNOWN"],
+    ["visit", "CONTRACT_INVALID"],
+    ["redirect", "UNEXPECTED_ORIGIN"],
+  ])
+    await t.test(name, async () => {
+      const r = await scenario(
+        browser,
+        { name, day: "2026-12-29" },
+        async () => true,
+      );
+      assert.deepEqual(
+        [r.code, r.writes, r.clicks, r.pages],
+        [code, writes, writes, 0],
+      );
+    });
+});
+test("no evidence", () => {
+  for (const value of [false, null, {}, "success"])
+    assert.equal(validate(value), "CONTRACT_INVALID");
+});

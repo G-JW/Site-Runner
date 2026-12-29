@@ -1,0 +1,41 @@
+{
+  "version": "checkin/v2",
+  "actions": [
+    "openReadOnly",
+    "inspect",
+    "clickOnce",
+    "verify",
+    "reconcileReadOnly"
+  ],
+  "success": ["ALREADY_DONE", "CHECKED_IN", "CONFIRMED_DONE"],
+  "failure": [
+    "LOGIN_REQUIRED",
+    "ACCOUNT_MISMATCH",
+    "CHALLENGE_REQUIRED",
+    "AUTH_UNKNOWN",
+    "STATE_UNKNOWN",
+    "STATE_CONFLICT",
+    "TARGET_MISSING",
+    "TARGET_AMBIGUOUS",
+    "UNEXPECTED_ORIGIN",
+    "NETWORK_ERROR",
+    "SITE_UNAVAILABLE",
+    "RATE_LIMITED",
+    "SITE_REJECTED",
+    "SUBMISSION_UNKNOWN",
+    "CONTRACT_INVALID",
+    "SCRIPT_ERROR",
+    "BROWSER_UNAVAILABLE",
+    "PROFILE_BUSY",
+    "TIMEOUT",
+    "CANCELLED",
+    "INTERRUPTED"
+  ],
+  "example": {
+    "version": "checkin/v2",
+    "name": "ready",
+    "action": "clickOnce",
+    "entry": "readOnly",
+    "enabled": false
+  }
+}

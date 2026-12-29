@@ -1,0 +1,22 @@
+name: Site Runner Lab
+on:
+  push:
+    branches: [validation/v2-desktop]
+  workflow_dispatch:
+  pull_request:
+    paths: ['v2/**', '.github/workflows/v2-check.yml']
+permissions:
+  contents: read
+jobs:
+  compile:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+      - run: cargo build --locked --manifest-path v2/Cargo.toml
+      - run: cargo test --locked --manifest-path v2/Cargo.toml
