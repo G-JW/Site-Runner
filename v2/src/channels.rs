@@ -157,3 +157,15 @@ pub fn desktop(m: &Message, open: impl Fn() + Send + 'static) -> (u16, Option<i6
         (if sent.is_ok() { 202 } else { 400 }, None)
     }
 }
+
+// Preserve the previous queue and target revisions until the configuration is repaired.
+pub fn startup(db: &mut Connection, dir: &Path) -> Result<(Option<Settings>, bool)> {
+    match Settings::load(dir) {
+        Ok(None) => {
+            db.execute_batch("UPDATE channels SET enabled=0; INSERT OR REPLACE INTO channels VALUES('desktop','desktop',1,1),('mobile','mock',1,1);")?;
+            Ok((None, false))
+        }
+        Ok(Some(config)) if configure(db, &config).is_ok() => Ok((Some(config), false)),
+        _ => Ok((None, true)),
+    }
+}

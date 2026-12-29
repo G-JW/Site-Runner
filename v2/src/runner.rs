@@ -16,77 +16,119 @@ pub fn run(db: &mut Connection, id: i64, login: bool) -> Result<()> {
     run_mode(db, id, login, false)
 }
 pub fn run_mode(db: &mut Connection, id: i64, login: bool, headed: bool) -> Result<()> {
-    let Some(l) = claim(db, id, now())? else {
-        return Ok(());
-    };
-    let (code, writes) = if l.prior == Some(true) {
-        ("CONFIRMED_DONE".to_owned(), 0)
-    } else {
-        execute(db, &l, login, headed).unwrap_or_else(|_| ("BROWSER_UNAVAILABLE".to_owned(), 0))
-    };
-    if !finish(db, &l, now(), &code)? {
-        recover(db, now())?
-    }
-    db.execute(
-        "UPDATE attempts SET writes=? WHERE job=? AND generation=?",
-        rusqlite::params![writes, id, l.generation],
-    )?;
-    Ok(())
+    Batch::default().run(db, id, login, headed)
 }
-
-fn execute(db: &mut Connection, l: &Lease, login: bool, headed: bool) -> Result<(String, i64)> {
-    let binary = std::env::current_exe()?;
-    let bin = binary.parent().ok_or("无法定位执行器")?;
-    let assets = bin.join("../Resources");
-    let packaged = cfg!(target_os = "macos") && bin.ends_with("Contents/MacOS");
-    let worker = if packaged {
-        assets.join("worker.mjs")
-    } else {
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("worker.mjs")
-    };
-    let mut cmd = if packaged {
-        Command::new(bin.join("node"))
-    } else {
-        Command::new("node")
-    };
-    cmd.env_remove("NODE_OPTIONS").env_remove("NODE_PATH");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    let mut child=cmd.arg(worker)
- .arg(json!({"headed":headed,"name":l.task.adapter,"day":l.business,"readOnly":l.prior.is_some(),"login":login}).to_string())
- .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
-    let (tx, rx) = mpsc::channel();
-    let output = child.stdout.take().unwrap();
-    std::thread::spawn(move || {
-        for line in BufReader::new(output)
-            .lines()
-            .map_while(std::result::Result::ok)
-        {
-            if tx.send(line).is_err() {
-                break;
-            }
-        }
-    });
-    let deadline = Instant::now() + Duration::from_secs(35);
-    let result = (|| -> Result<(String, i64)> {
-        let mut granted = false;
-        while let Ok(line) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            if line == "intent" {
-                if granted || !permit(db, l, now())? {
-                    return Ok(("SCRIPT_ERROR".into(), 0));
+#[derive(Default)]
+pub struct Batch {
+    worker: Option<Worker>,
+}
+struct Worker {
+    child: std::process::Child,
+    rx: mpsc::Receiver<String>,
+}
+impl Batch {
+    pub fn run(&mut self, db: &mut Connection, id: i64, login: bool, headed: bool) -> Result<()> {
+        let Some(l) = claim(db, id, now())? else {
+            return Ok(());
+        };
+        let (code, writes) = if l.prior == Some(true) {
+            ("CONFIRMED_DONE".to_owned(), 0)
+        } else {
+            match self.execute(db, &l, login, headed) {
+                Ok(result) => result,
+                Err(_) => {
+                    self.worker = None;
+                    ("BROWSER_UNAVAILABLE".into(), -1)
                 }
-                child
-                    .stdin
-                    .take()
-                    .ok_or("pipe closed")?
-                    .write_all(b"grant\n")?;
+            }
+        };
+        if !finish(db, &l, now(), &code)? {
+            recover(db, now())?
+        }
+        db.execute(
+            "UPDATE attempts SET writes=? WHERE job=? AND generation=?",
+            rusqlite::params![(writes >= 0).then_some(writes), id, l.generation],
+        )?;
+        Ok(())
+    }
+
+    fn spawn() -> Result<Worker> {
+        let binary = std::env::current_exe()?;
+        let bin = binary.parent().ok_or("无法定位执行器")?;
+        let assets = bin.join("../Resources");
+        let packaged = cfg!(target_os = "macos") && bin.ends_with("Contents/MacOS");
+        let worker = if packaged {
+            assets.join("worker.mjs")
+        } else {
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("worker.mjs")
+        };
+        let mut cmd = if packaged {
+            Command::new(bin.join("node"))
+        } else {
+            Command::new("node")
+        };
+        cmd.env_remove("NODE_OPTIONS").env_remove("NODE_PATH");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let mut child = cmd
+            .arg(worker)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let (tx, rx) = mpsc::channel();
+        let output = child.stdout.take().unwrap();
+        std::thread::spawn(move || {
+            for line in BufReader::new(output)
+                .lines()
+                .map_while(std::result::Result::ok)
+            {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Worker { child, rx })
+    }
+    fn execute(
+        &mut self,
+        db: &mut Connection,
+        l: &Lease,
+        login: bool,
+        headed: bool,
+    ) -> Result<(String, i64)> {
+        if self.worker.is_none() {
+            self.worker = Some(Self::spawn()?);
+        }
+        let worker = self.worker.as_mut().unwrap();
+        let id = format!("{}-{}", l.id, l.generation);
+        let input = worker.child.stdin.as_mut().ok_or("worker disconnected")?;
+        writeln!(
+            input,
+            "{}",
+            json!({"id":id,"headed":headed,"name":l.task.adapter,"day":l.business,"readOnly":l.prior.is_some(),"login":login})
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(35);
+        let mut granted = false;
+        while let Ok(line) = worker
+            .rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            let v: Value = serde_json::from_str(&line)?;
+            if v["intent"] == id {
+                if granted || !permit(db, l, now())? {
+                    return Err("permission denied".into());
+                }
+                writeln!(input, "{}", json!({"grant":id}))?;
                 granted = true;
                 continue;
             }
-            let v: Value = serde_json::from_str(&line)?;
+            if v["id"] != id {
+                return Err("stale worker".into());
+            }
             let code = v["code"].as_str().unwrap_or("");
             let writes = v["writes"].as_i64().unwrap_or(-1);
             let valid = v["version"] == "checkin/v2"
@@ -114,16 +156,20 @@ fn execute(db: &mut Connection, l: &Lease, login: bool, headed: bool) -> Result<
                 writes,
             ));
         }
-        Ok(("TIMEOUT".into(), 0))
-    })();
-    drop(child.stdin.take());
-    for _ in 0..40 {
-        if child.try_wait()?.is_some() {
-            return result;
-        }
-        std::thread::sleep(Duration::from_millis(50))
+        self.worker = None;
+        Ok(("TIMEOUT".into(), -1))
     }
-    let _ = child.kill();
-    child.wait()?;
-    result
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        drop(self.child.stdin.take());
+        for _ in 0..40 {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50))
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }

@@ -45,20 +45,70 @@ test("calendar navigation, drafts and responsive layout in Edge", async (t) => {
         state: i === 2 ? "failed" : "done",
         code: ["ALREADY_DONE", "CHECKED_IN", "LOGIN_REQUIRED"][i],
       })),
-      notices: [],
+      notices: [
+        {
+          message: {
+            channel: "mobile",
+            title: "历史日报",
+            body: "2/3",
+            day: "2026-12-29",
+          },
+          state: "accepted",
+          mock: true,
+          tries: 1,
+        },
+      ],
       attempts: [],
       daily: { hour: 9, minute: 0, enabled: true },
       drafts: [],
-      sites: [],
+      sites: [
+        {
+          name: "示例",
+          id: "ready",
+          adapter: "ready",
+          enabled: true,
+          group: "工作",
+        },
+      ],
+    };
+    window.linkProfiles = () => {
+      data.jobs[2].scope = ["same", "activity"];
+      data.jobs.push({ ...data.jobs[2], scope: ["same", "activity"] });
+      data.days[data.today].total = 4;
+      return window.update();
     };
     window.__TAURI__ = {
-      core: { invoke: async (op) => (op === "status" ? data : false) },
+      core: {
+        invoke: async (op) =>
+          op === "status"
+            ? data
+            : op === "day_jobs"
+              ? data.jobs
+              : op === "records"
+                ? [
+                    {
+                      time: 100,
+                      name: "历史任务",
+                      code: "ALREADY_DONE",
+                      generation: 1,
+                      writes: 0,
+                    },
+                  ]
+                : false,
+      },
       event: { listen: async (_, callback) => (window.update = callback) },
     };
   });
   await page.goto("https://fixture.invalid/index.html");
   await expect(page.locator("h1")).toHaveText("完成 2/3");
   if (process.env.PREVIEW) await page.screenshot({ path: process.env.PREVIEW });
+  await page.evaluate(() => window.linkProfiles());
+  await expect(page.getByText("模拟重新登录")).toHaveCount(1);
+  await page.getByText("查看尝试历史").click();
+  await expect(page.locator("#filterDay")).toHaveValue("2026-12-29");
+  await expect(page.locator("#attempts")).toContainText("历史任务");
+  await expect(page.locator("#messages")).toContainText("模拟接收");
+  await page.locator("[data-view=home]").click();
   await page.locator('[data-date="2026-12-13"]').click();
   await page.evaluate(() => window.update());
   await expect(page.locator("h1")).toHaveText("完成 0/3");
@@ -71,9 +121,18 @@ test("calendar navigation, drafts and responsive layout in Edge", async (t) => {
     ).toBeTruthy();
   }
   await page.locator("[data-view=plans]").click();
+  await page.getByLabel("选择 示例").check();
+  await expect(page.locator("#moveSites")).toHaveText("移动 1 项");
+  await page.locator("#query").fill("其他");
+  await expect(page.locator("#moveBar")).toBeHidden();
+  await page.locator("[data-view=settings]").click();
+  await page.locator("#theme").selectOption("dark");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.locator("[data-view=plans]").click();
   await page.locator("#new").click();
   await page.locator("[name=name]").fill("测试任务");
   await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await page.locator("[data-view=plans]").click();
   await page.getByText("恢复未保存的草稿").click();
   await expect(page.locator("[name=name]")).toHaveValue("测试任务");

@@ -53,11 +53,14 @@ fn main() -> engine::Result<()> {
             .truncate(false)
             .open(dir.join("runner.lock"))?;
         if fs2::FileExt::try_lock_exclusive(&lock).is_err() {
-            std::process::exit(3)
+            if let Some(reply) = site_runner_lab::mailbox::forward(&dir, &request, mode == "mcp")? {
+                println!("{reply}")
+            }
+            continue;
         }
         let mut db = rusqlite::Connection::open(dir.join("runner.sqlite"))?;
         engine::init(&db)?;
-        if let Some(reply) = agent::dispatch(&mut db, &request, mode == "mcp") {
+        if let Some(reply) = agent::serve(&mut db, &request, mode == "mcp") {
             println!("{reply}")
         }
     }

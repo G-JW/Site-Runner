@@ -33,3 +33,6 @@ INSERT OR IGNORE INTO catalog VALUES
  ('done','已签示例','示例','done','done','',1),
  ('ready','可签示例','示例','ready','ready','',1),
  ('login','登录示例','示例','login','login','',1);
+CREATE TABLE IF NOT EXISTS permissions(client TEXT PRIMARY KEY,expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS access_log(at INTEGER,client TEXT,operation TEXT,allowed INTEGER);
+CREATE TABLE IF NOT EXISTS archived_writes(job INTEGER PRIMARY KEY REFERENCES jobs,total INTEGER NOT NULL);

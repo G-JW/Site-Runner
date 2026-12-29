@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -28,6 +29,12 @@ test("CLI and MCP share disabled drafts; cannot execute or publish", (t) => {
     cron: "0 9 * * *",
   };
   const save = { name: "save_draft", arguments: draft };
+  assert.match(call("cli", save)[0].error, /authorization/);
+  const db = new DatabaseSync(join(root, "runner.sqlite"));
+  db.exec(
+    "INSERT INTO permissions VALUES('cli',unixepoch()+60),('mcp',unixepoch()+60)",
+  );
+  db.close();
   const [saved] = call("cli", save);
   assert.deepEqual(saved, { id: "demo", revision: 1, enabled: false });
   const msg = (id, params) => ({

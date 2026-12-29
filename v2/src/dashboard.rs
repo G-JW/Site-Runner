@@ -69,7 +69,10 @@ pub fn due(db: &Connection) -> Result<Option<i64>> {
         .optional()?)
 }
 pub fn delay(db: &Connection) -> Result<u64> {
-    let at:Option<i64>=db.query_row("SELECT MIN(ts) FROM (SELECT MIN(due) ts FROM jobs WHERE state='pending' AND json_extract(spec,'$.source') NOT IN ('trial','manual') UNION ALL SELECT MIN(next_try) FROM deliveries WHERE state='pending')",[],|r|r.get(0))?;
+    delay_with_channels(db, true)
+}
+pub fn delay_with_channels(db: &Connection, enabled: bool) -> Result<u64> {
+    let at:Option<i64>=db.query_row("SELECT MIN(ts) FROM (SELECT MIN(due) ts FROM jobs WHERE state='pending' AND json_extract(spec,'$.source') NOT IN ('trial','manual') UNION ALL SELECT MIN(next_try) FROM deliveries WHERE state='pending' AND ?)",[enabled],|r|r.get(0))?;
     Ok((at.unwrap_or(now() + 900) - now()).clamp(0, 900) as u64)
 }
 fn rows(db: &Connection, sql: &str) -> Result<Value> {
@@ -91,14 +94,17 @@ pub fn snapshot(db: &Connection) -> Result<Value> {
         json!([])
     };
     let drafts=rows(db,"SELECT json_group_array(json_object('row',rowid,'name',id,'revision',revision,'stage',stage,'cron',json_extract(body,'$.cron'),'target',json_extract(body,'$.name'))) FROM drafts d WHERE revision=(SELECT max(revision) FROM drafts WHERE id=d.id) OR stage='active'")?;
-    let jobs=rows(db,"SELECT json_group_array(json_object('id',id,'day',day,'name',task,'scope',json_array(json_extract(spec,'$.profile'),json_extract(spec,'$.activity')),'source',json_extract(spec,'$.source'),'state',state,'code',code,'count',generation,'due',due,'writes',(SELECT coalesce(sum(writes),0) FROM attempts WHERE job=j.id))) FROM (SELECT * FROM jobs ORDER BY due DESC,id DESC LIMIT 1000) j")?;
-    let attempts=rows(db,"SELECT json_group_array(json_object('id',job,'time',started,'phase',phase,'code',code,'writes',writes)) FROM (SELECT * FROM attempts ORDER BY started DESC LIMIT 500)")?;
+
+    let permissions = rows(
+        db,
+        "SELECT json_group_object(client,expires) FROM permissions",
+    )?;
     let routes = rows(
         db,
         "SELECT json_group_array(id) FROM channels WHERE enabled",
     )?;
     let mut notices = Vec::new();
-    let mut stmt=db.prepare("SELECT e.id,d.channel,e.kind,e.reason,e.snapshot,d.state,e.created,d.response,d.tries,d.next_try,d.uncertain FROM deliveries d JOIN events e ON e.id=d.event ORDER BY e.id DESC LIMIT 100")?;
+    let mut stmt=db.prepare("SELECT e.id,d.channel,e.kind,e.reason,e.snapshot,d.state,e.created,d.response,d.tries,d.next_try,d.uncertain,d.revision=1,e.resolved FROM deliveries d JOIN events e ON e.id=d.event ORDER BY e.id DESC LIMIT 100")?;
     let mut data = stmt.query([])?;
     while let Some(r) = data.next()? {
         let m = notify::message(
@@ -107,13 +113,13 @@ pub fn snapshot(db: &Connection) -> Result<Value> {
             r.get(2)?,
             r.get_ref(3)?.as_str()?,
             &serde_json::from_str(r.get_ref(4)?.as_str()?)?,
-            false,
+            r.get(12)?,
             false,
         )?;
-        notices.push(json!({"message":m,"state":r.get::<_,String>(5)?,"at":r.get::<_,i64>(6)?,"response":r.get::<_,Option<i64>>(7)?,"tries":r.get::<_,i64>(8)?,"next":r.get::<_,i64>(9)?,"uncertain":r.get::<_,bool>(10)?}));
+        notices.push(json!({"mock":r.get::<_,bool>(11)?,"message":m,"state":r.get::<_,String>(5)?,"at":r.get::<_,i64>(6)?,"response":r.get::<_,Option<i64>>(7)?,"tries":r.get::<_,i64>(8)?,"next":r.get::<_,i64>(9)?,"uncertain":r.get::<_,bool>(10)?}));
     }
     Ok(
-        json!({"incomplete":incomplete,"routes":routes,"sites":crate::catalog::list(db)?,"drafts":drafts,"today":day(now()),"days":days,"jobs":jobs,"notices":notices,"attempts":attempts,"daily":daily(db)?}),
+        json!({"permissions":permissions,"incomplete":incomplete,"routes":routes,"sites":crate::catalog::list(db)?,"drafts":drafts,"today":day(now()),"days":days,"notices":notices,"daily":daily(db)?}),
     )
 }
 pub fn repair(db: &mut Connection, id: i64) -> Result<()> {
@@ -128,4 +134,9 @@ pub fn repair(db: &mut Connection, id: i64) -> Result<()> {
         return Err("当前无法复查".into());
     }
     Ok(())
+}
+
+pub fn details(db: &Connection, date: &str) -> Result<Value> {
+    let json:String=db.query_row("SELECT json_group_array(json_object('id',id,'day',day,'name',task,'scope',json_array(json_extract(spec,'$.profile'),json_extract(spec,'$.activity')),'source',json_extract(spec,'$.source'),'state',state,'code',code,'count',generation,'due',due,'writes',(SELECT coalesce(sum(writes),0) FROM attempts WHERE job=j.id)+coalesce((SELECT total FROM archived_writes WHERE job=j.id),0))) FROM (SELECT * FROM jobs WHERE day=? AND json_extract(spec,'$.source') NOT IN ('trial','manual') ORDER BY due DESC,id DESC) j",[date],|r|r.get(0))?;
+    Ok(serde_json::from_str(&json)?)
 }

@@ -31,10 +31,24 @@ function button(p, text, fn, cls) {
   b.onclick = fn;
   return b;
 }
+const scheme = matchMedia("(prefers-color-scheme: dark)");
+el("theme").value = localStorage.theme || "system";
+function applyTheme() {
+  const value = el("theme").value;
+  document.documentElement.dataset.theme =
+    value === "system" ? (scheme.matches ? "dark" : "light") : value;
+}
+scheme.onchange = applyTheme;
+el("theme").onchange = () => {
+  localStorage.theme = el("theme").value;
+  applyTheme();
+};
+applyTheme();
 let data,
   selected = localStorage.selected,
   active;
 function view(name) {
+  if (name === "log" && data) loadPage();
   for (const id of ["home", "log", "plans", "settings"])
     el(id).hidden = id !== name;
   for (const b of document.querySelectorAll("[data-view]"))
@@ -45,7 +59,19 @@ for (const b of document.querySelectorAll("[data-view]"))
 function select(d) {
   localStorage.selected = selected = d;
   view("home");
-  draw();
+  drawDay();
+}
+let dayRequest = 0;
+async function drawDay() {
+  const token = ++dayRequest;
+  try {
+    const jobs = await invoke("day_jobs", { date: selected });
+    if (token !== dayRequest) return;
+    data.jobs = jobs;
+    draw();
+  } catch (error) {
+    if (token === dayRequest) el("notice").textContent = String(error);
+  }
 }
 function move(n) {
   const d = new Date(selected + "T12:00:00");
@@ -150,11 +176,16 @@ function draw() {
   for (const j of jobs.filter((j) =>
     ["unknown", "failed", "missed", "stopped"].includes(j.state),
   )) {
-    if (j.code === "LOGIN_REQUIRED" && seen.has(j.scope)) continue;
-    if (j.code === "LOGIN_REQUIRED") seen.add(j.scope);
+    if (j.code === "LOGIN_REQUIRED" && seen.has(JSON.stringify(j.scope)))
+      continue;
+    if (j.code === "LOGIN_REQUIRED") seen.add(JSON.stringify(j.scope));
     const affected =
       j.code === "LOGIN_REQUIRED"
-        ? jobs.filter((x) => x.code === j.code && x.scope === j.scope).length
+        ? jobs.filter(
+            (x) =>
+              x.code === j.code &&
+              JSON.stringify(x.scope) === JSON.stringify(j.scope),
+          ).length
         : 1;
     const line = make(
       p,
@@ -180,12 +211,17 @@ function draw() {
       make(d, "p", (names[j.name] || j.name) + " · " + codes[j.code]);
   }
   make(p, "hr", "");
-  button(p, "查看尝试历史", () => view("log"));
+  button(p, "查看尝试历史", () => {
+    el("filterDay").value = selected;
+    pageNo = 0;
+    view("log");
+  });
 }
 function history() {
   el("messages").replaceChildren();
   for (const {
     message: m,
+    mock,
     state,
     tries,
     next,
@@ -200,7 +236,7 @@ function history() {
     );
     make(line, "p", m.body);
     const label = {
-      accepted: data.simulation ? "模拟接收" : "已交给渠道",
+      accepted: (mock ?? data.simulation) ? "模拟接收" : "已交给渠道",
       failed: "未送达",
       pending: "等待发送",
       cancelled: "目的地已变更或停用",
@@ -220,26 +256,103 @@ function history() {
         (state === "pending" && next ? " · 下次 " + time(next) : ""),
     );
     if (state === "failed")
-      button(line, "仅重试消息", () => action("resend", { id: m.id }));
+      button(line, "仅重试消息", () =>
+        action("resend", { id: m.id, client: m.channel }),
+      );
     button(line, "查看 " + m.day, () => select(m.day));
   }
-  el("attempts").replaceChildren();
-  for (const a of data.attempts) {
-    const j = data.jobs.find((j) => j.id === a.id);
-    make(
-      el("attempts"),
-      "div",
-      time(a.time) +
-        " · " +
-        (names[j?.name] || a.id) +
-        " · " +
-        (codes[a.code] || a.code || a.phase) +
-        " · 写入 " +
-        (a.writes ?? "未知"),
-      "line",
-    );
+  const site = el("filterSite");
+  const before = site.value;
+  site.replaceChildren();
+  make(site, "option", "全部任务").value = "";
+  for (const s of data.sites) make(site, "option", s.name).value = s.id;
+  site.value = before;
+  if (!el("log").hidden) loadPage();
+}
+let pageNo = 0,
+  sequence = 0;
+async function loadPage() {
+  const token = ++sequence;
+  try {
+    const attempts = await invoke("records", {
+      day: el("filterDay").value,
+      task: el("filterSite").value,
+      status: el("filterStatus").value,
+      index: pageNo,
+    });
+    if (sequence !== token) return;
+    el("attempts").replaceChildren();
+    for (const a of attempts) {
+      const item = make(
+        el("attempts"),
+        "div",
+        time(a.time) +
+          " · " +
+          (names[a.name] || a.name) +
+          " · " +
+          (codes[a.code] || a.code || a.phase),
+        "line",
+      );
+      make(
+        item,
+        "small",
+        "第 " +
+          a.generation +
+          " 次 · " +
+          a.source +
+          " · 写入 " +
+          (a.writes ?? "未知"),
+      );
+    }
+    if (!attempts.length) make(el("attempts"), "p", "没有匹配的尝试记录");
+    el("pageNo").textContent = "第 " + (pageNo + 1) + " 页";
+    el("earlier").disabled = pageNo === 0;
+    el("more").disabled = attempts.length < 50;
+  } catch (e) {
+    el("notice").textContent = String(e);
   }
 }
+for (const id of ["filterDay", "filterSite", "filterStatus"])
+  el(id).onchange = () => {
+    pageNo = 0;
+    loadPage();
+  };
+el("earlier").onclick = () => {
+  pageNo--;
+  loadPage();
+};
+el("more").onclick = () => {
+  pageNo++;
+  loadPage();
+};
+el("resetFilter").onclick = () => {
+  for (const id of ["filterDay", "filterSite", "filterStatus"])
+    el(id).value = "";
+  pageNo = 0;
+  loadPage();
+};
+el("keep").oninput = () => {
+  el("clean").hidden = true;
+  el("cleanInfo").textContent = "";
+};
+el("preview").onclick = async () => {
+  try {
+    const n = await invoke("cleanup", { days: el("keep").valueAsNumber });
+    el("cleanInfo").textContent = "可以清理 " + n + " 条尝试记录";
+    el("clean").hidden = n === 0;
+  } catch (e) {
+    el("cleanInfo").textContent = String(e);
+  }
+};
+el("clean").onclick = async () => {
+  el("clean").hidden = true;
+  try {
+    await invoke("cleanup", { days: null });
+    el("cleanInfo").textContent = "已提交清理请求";
+  } catch (e) {
+    el("cleanInfo").textContent = String(e);
+  }
+};
 async function refresh() {
   data = await invoke("status");
   el("notice").textContent = data.error || "";
@@ -254,14 +367,44 @@ async function refresh() {
   el("routeInfo").textContent = live
     ? "已启用渠道 · " + (data.routes.join("、") || "无")
     : "仅记录模拟消息。未连接真实渠道。";
+  el("testRoutes").replaceChildren();
+  for (const channel of data.routes || []) {
+    button(el("testRoutes"), (live ? "测试 " : "模拟测试 ") + channel, (e) => {
+      const b = e.currentTarget;
+      const send = () => {
+        b.disabled = true;
+        action("test_channel", { client: channel });
+        view("log");
+      };
+      if (!live) return send();
+      b.textContent = "确认向 " + channel + " 发送真实测试消息";
+      b.onclick = send;
+    });
+  }
   el("foot").textContent = live
     ? "本地模拟站点 · 通知按私有配置投递"
     : "本地验证 · 仅模拟站点和通知";
   if (!data.error && data.notices.some((n) => n.state === "failed"))
     el("notice").textContent = "有通知未送达，请在记录中查看。";
   for (const s of data.sites) names[s.id] = s.name;
+  el("permissions").replaceChildren();
+  for (const client of ["cli", "mcp"]) {
+    const expires = data.permissions?.[client] || 0;
+    const allowed = expires * 1000 > Date.now();
+    const row = make(
+      el("permissions"),
+      "div",
+      client.toUpperCase() +
+        " · " +
+        (allowed ? "可提交草稿至 " + time(expires) : "只读"),
+      "line row",
+    );
+    button(row, allowed ? "撤销" : "授权 24 小时", () =>
+      action("permission", { client, enabled: !allowed }),
+    );
+  }
   renderSites();
-  draw();
+  await drawDay();
   history();
   el("drafts").replaceChildren();
   if (!data.drafts.length) make(el("drafts"), "p", "暂无本地草稿");
@@ -422,13 +565,49 @@ function filtered() {
     (s.name + " " + s.group).toLowerCase().includes(q),
   );
 }
+const pickedSites = new Set();
+function updateMove() {
+  el("moveBar").hidden = !pickedSites.size;
+  el("moveSites").textContent = "移动 " + pickedSites.size + " 项";
+}
+el("clearSelection").onclick = () => {
+  pickedSites.clear();
+  renderSites();
+};
+el("moveSites").onclick = async () => {
+  el("moveSites").disabled = true;
+  try {
+    await change("move", {
+      ids: [...pickedSites],
+      group: el("destination").value.trim(),
+    });
+    pickedSites.clear();
+    renderSites();
+  } catch (error) {
+    el("notice").textContent = String(error);
+  } finally {
+    el("moveSites").disabled = false;
+  }
+};
 function renderSites() {
+  for (const id of pickedSites)
+    if (!data.sites.some((s) => s.id === id)) pickedSites.delete(id);
+  updateMove();
   const p = el("sites");
   p.replaceChildren();
   if (localStorage.draft)
     button(p, "恢复未保存的草稿", () => edit(JSON.parse(localStorage.draft)));
   for (const s of filtered()) {
     const line = make(p, "div", "", "line row");
+    const check = make(line, "input", "");
+    check.type = "checkbox";
+    check.checked = pickedSites.has(s.id);
+    check.setAttribute("aria-label", "选择 " + s.name);
+    check.onchange = () => {
+      if (check.checked) pickedSites.add(s.id);
+      else pickedSites.delete(s.id);
+      updateMove();
+    };
     const info = make(line, "div", s.name, "info");
     make(
       info,
@@ -472,7 +651,10 @@ function renderSites() {
       });
   }
 }
-el("query").oninput = renderSites;
+el("query").oninput = () => {
+  pickedSites.clear();
+  renderSites();
+};
 el("setFolder").onclick = async () => {
   try {
     await change("group", {

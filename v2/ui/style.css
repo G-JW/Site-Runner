@@ -27,7 +27,7 @@ strong,
 }
 header {
   height: 72px;
-  background: white;
+  background: var(--surface, white);
   justify-content: space-between;
   padding: 0 5%;
   border-bottom: 1px solid var(--line);
@@ -49,7 +49,7 @@ i {
 button,
 input {
   border: 1px solid var(--line);
-  background: white;
+  background: var(--surface, white);
   font: inherit;
   color: inherit;
   border-radius: 10px;
@@ -63,7 +63,7 @@ header button,
 }
 button:hover,
 button.active {
-  background: #f0ebff;
+  background: var(--hover, #f0ebff);
   color: var(--key);
 }
 button:disabled {
@@ -83,7 +83,7 @@ main {
   margin: clamp(28px, 8vh, 100px) auto;
 }
 .panel {
-  background: white;
+  background: var(--surface, white);
   border-radius: 25px;
   box-shadow: 0 18px 60px -28px #45398a55;
   overflow: hidden;
@@ -97,7 +97,7 @@ section {
   min-width: 0;
 }
 #summary {
-  background: #fcfbff;
+  background: var(--subtle, #fcfbff);
   border-left: 1px solid var(--line);
   max-height: 535px;
   overflow: auto;
@@ -164,7 +164,7 @@ footer {
 }
 #grid .progress {
   background:
-    radial-gradient(closest-side, white 84%, transparent 86%),
+    radial-gradient(closest-side, var(--surface, white) 84%, transparent 86%),
     conic-gradient(var(--key) var(--ratio), #eeeaf5 0);
 }
 .future {
@@ -269,7 +269,7 @@ select,
 textarea {
   border: 1px solid var(--line);
   border-radius: 9px;
-  background: white;
+  background: var(--surface, white);
   padding: 9px;
   color: inherit;
   font: inherit;
@@ -314,4 +314,36 @@ textarea {
 #grid .incomplete {
   border: 1px dashed #9c9ca8;
   color: #787a8c;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ink: #eeeaf9;
+  --muted: #c1bcd3;
+  --line: #454059;
+  --key: #c3afff;
+  --surface: #242134;
+  --subtle: #1f1c2c;
+  --hover: #3b3258;
+  background: #171521;
+}
+[data-theme="dark"] dialog {
+  background: var(--surface);
+  color: var(--ink);
+}
+[data-theme="dark"] :is(.primary, i) {
+  color: #221739;
+}
+[data-theme="dark"] #notice:not(:empty) {
+  background: #453421;
+  color: #ffe6b5;
+}
+[data-theme="dark"] #grid .warn {
+  color: #ffbf74;
+}
+[data-theme="dark"] [role="alert"] {
+  color: #ffa99b;
+}
+#moveBar {
+  flex-wrap: wrap;
 }

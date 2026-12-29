@@ -5,7 +5,7 @@ use site_runner_lab::{
     channels,
     dashboard::*,
     engine, notify, planner,
-    runner::{now, run},
+    runner::{now, Batch},
 };
 use std::{
     process::Command,
@@ -24,12 +24,16 @@ use tauri_plugin_autostart::ManagerExt;
 
 enum Request {
     Schedule,
+    Clean(site_runner_lab::history::Preview),
     Wake,
+    Agent(String),
+    Permission(String, bool),
     Stop,
     Receipt(notify::Outgoing, u16, Option<i64>),
     Edit(String, Value, Sender<Result<(), String>>),
     Retry(i64),
-    Resend(i64),
+    Resend(i64, String),
+    TestChannel(String),
     Review(i64, String),
     Daily(i64, i64, bool),
     Pause,
@@ -37,8 +41,12 @@ enum Request {
 }
 struct Core {
     tx: Sender<Request>,
+    batch: Mutex<Batch>,
+    path: std::path::PathBuf,
+    preview: Mutex<Option<site_runner_lab::history::Preview>>,
     status: Mutex<Value>,
     rendered: AtomicBool,
+    paused_channels: bool,
     settings: Option<channels::Settings>,
     route: Mutex<Option<String>>,
 }
@@ -67,14 +75,62 @@ fn status(app: AppHandle) -> Value {
     let core = app.state::<Core>();
     let mut s = core.status.lock().unwrap().clone();
     s["route"] = json!(core.route.lock().unwrap().take());
-    s["simulation"] = json!(core.settings.is_none());
+    s["simulation"] = json!(core.settings.is_none() && !core.paused_channels);
+    if core.paused_channels {
+        s["error"]=json!("通知已暂停。请检查 channels.private.json 的权限、格式和 HTTPS 地址后重启。任务仍会运行。");
+        s["routes"] = json!([]);
+    }
     s
 }
 #[tauri::command]
 fn rendered(app: AppHandle, done: i64) {
-    let s = status(app.clone());
+    let s = app.state::<Core>().status.lock().unwrap().clone();
     if s["days"][s["today"].as_str().unwrap_or("")]["done"] == done {
         app.state::<Core>().rendered.store(true, Ordering::SeqCst);
+    }
+}
+#[tauri::command]
+fn day_jobs(app: AppHandle, date: String) -> Result<Value, String> {
+    let db = Connection::open_with_flags(
+        &app.state::<Core>().path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|e| e.to_string())?;
+    details(&db, &date).map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn records(
+    app: AppHandle,
+    day: String,
+    task: String,
+    status: String,
+    index: u32,
+) -> Result<Value, String> {
+    let db = Connection::open_with_flags(
+        &app.state::<Core>().path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|e| e.to_string())?;
+    site_runner_lab::history::page(&db, &day, &task, &status, index).map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn cleanup(app: AppHandle, days: Option<i64>) -> Result<usize, String> {
+    let core = app.state::<Core>();
+    let mut guard = core.preview.lock().unwrap();
+    if let Some(days) = days {
+        let db =
+            Connection::open_with_flags(&core.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|e| e.to_string())?;
+        let plan =
+            site_runner_lab::history::preview(&db, now(), days).map_err(|e| e.to_string())?;
+        let n = plan.count();
+        *guard = Some(plan);
+        Ok(n)
+    } else {
+        core.tx
+            .send(Request::Clean(guard.take().ok_or("请先预览")?))
+            .map_err(|_| "核心已退出")?;
+        Ok(0)
     }
 }
 #[tauri::command]
@@ -94,16 +150,21 @@ async fn catalog(app: AppHandle, op: String, value: Value) -> Result<(), String>
 fn action(
     app: AppHandle,
     op: String,
+    client: Option<String>,
     id: Option<i64>,
     hour: Option<i64>,
     minute: Option<i64>,
     enabled: Option<bool>,
 ) -> Result<(), String> {
     let req = match op.as_str() {
+        "permission" => {
+            Request::Permission(client.ok_or("缺少客户端")?, enabled.ok_or("缺少选择")?)
+        }
         "stop" => Request::Stop,
         "schedule" => Request::Schedule,
         "trial" | "activate" | "disable" => Request::Review(id.ok_or("无效草稿")?, op),
-        "resend" => Request::Resend(id.ok_or("无效消息")?),
+        "resend" => Request::Resend(id.ok_or("无效消息")?, client.ok_or("请选择渠道")?),
+        "test_channel" => Request::TestChannel(client.ok_or("请选择渠道")?),
         "retry" => Request::Retry(id.ok_or("无效任务")?),
         "daily" => Request::Daily(
             hour.ok_or("缺少小时")?,
@@ -149,6 +210,15 @@ fn publish(h: &AppHandle, db: &Connection, error: Option<String>) {
 }
 fn cycle(h: &AppHandle, db: &mut Connection, req: Option<Request>) -> engine::Result<u64> {
     match req {
+        Some(Request::Clean(preview)) => {
+            site_runner_lab::history::clean(db, &preview, now())?;
+        }
+        Some(Request::Agent(id)) => {
+            site_runner_lab::mailbox::process(db, &h.path().app_data_dir()?, &id)?
+        }
+        Some(Request::Permission(client, enabled)) => {
+            site_runner_lab::agent::authorize(db, &client, enabled)?
+        }
         Some(Request::Receipt(job, status, retry)) => {
             notify::record(db, job, now(), status, retry)?
         }
@@ -165,8 +235,14 @@ fn cycle(h: &AppHandle, db: &mut Connection, req: Option<Request>) -> engine::Re
         }
         Some(Request::Schedule) => arrange(db, now())?,
         Some(Request::Review(row, step)) => site_runner_lab::agent::review(db, row, &step)?,
-        Some(Request::Resend(id)) => {
-            db.execute("UPDATE deliveries SET state='pending',next_try=0,tries=0 WHERE event=? AND state='failed' AND EXISTS(SELECT 1 FROM channels c WHERE c.id=deliveries.channel AND c.revision=deliveries.revision AND c.enabled)",[id])?;
+        Some(Request::TestChannel(channel)) => {
+            if h.state::<Core>().paused_channels {
+                return Err("通知已暂停".into());
+            }
+            notify::enqueue_test(db, &channel, now())?;
+        }
+        Some(Request::Resend(id, channel)) => {
+            db.execute("UPDATE deliveries SET state='pending',next_try=0,tries=0 WHERE event=? AND channel=? AND state='failed' AND EXISTS(SELECT 1 FROM channels c WHERE c.id=deliveries.channel AND c.revision=deliveries.revision AND c.enabled)",rusqlite::params![id,channel])?;
         }
         Some(Request::Retry(id)) => repair(db, id)?,
         Some(Request::Daily(hour, minute, on)) => configure(db, hour, minute, on)?,
@@ -190,7 +266,11 @@ fn cycle(h: &AppHandle, db: &mut Connection, req: Option<Request>) -> engine::Re
             [id],
             |r| r.get(0),
         )?;
-        run(db, id, login)?;
+        h.state::<Core>()
+            .batch
+            .lock()
+            .unwrap()
+            .run(db, id, login, false)?;
         if login {
             db.execute("INSERT OR IGNORE INTO preferences SELECT 'logged:'||json_extract(spec,'$.profile'),'true' FROM jobs WHERE id=? AND state='done'",[id])?;
         }
@@ -234,11 +314,14 @@ fn cycle(h: &AppHandle, db: &mut Connection, req: Option<Request>) -> engine::Re
                 }
             });
         }
-    } else {
+    } else if !h.state::<Core>().paused_channels {
         notify::drain(db, now(), |_| (200, None))?;
     }
+    if due(db)?.is_none() {
+        *h.state::<Core>().batch.lock().unwrap() = Batch::default();
+    }
     publish(h, db, None);
-    delay(db)
+    delay_with_channels(db, !h.state::<Core>().paused_channels)
 }
 fn cycles(h: &AppHandle) -> engine::Result<()> {
     for i in 1..=50 {
@@ -322,6 +405,13 @@ fn smoke_check(
                     if std::env::args().any(|s| s == "--cycles") {
                         cycles(h)?;
                     }
+                    if std::env::args().any(|s| s == "--measure") {
+                        if let Some(window) = h.get_webview_window("main") {
+                            window.destroy()?;
+                        }
+                        println!("idle start {}", std::process::id());
+                        std::thread::sleep(Duration::from_secs(65));
+                    }
                     return Ok(());
                 }
                 std::thread::sleep(Duration::from_millis(100));
@@ -337,9 +427,15 @@ fn main() {
     let (tx, rx) = mpsc::channel();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|a, args, _| {
-            if args.iter().any(|s|s=="--wake"){
-              if let Some(core)=a.try_state::<Core>(){let _=core.tx.send(Request::Wake);}
-            }else if !args.iter().any(|s| s == "--background") {
+            if let Some(id) = args.iter().find_map(|s| s.strip_prefix("--agent-request=")) {
+                if let Some(core) = a.try_state::<Core>() {
+                    let _ = core.tx.send(Request::Agent(id.into()));
+                }
+            } else if args.iter().any(|s| s == "--wake") {
+                if let Some(core) = a.try_state::<Core>() {
+                    let _ = core.tx.send(Request::Wake);
+                }
+            } else if !args.iter().any(|s| s == "--background") {
                 let h = a.clone();
                 let _ = a.run_on_main_thread(move || {
                     if let Err(e) = show(&h) {
@@ -354,15 +450,15 @@ fn main() {
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
-            action, status, startup, quit, rendered, catalog
+            action, status, startup, quit, rendered, catalog, records, cleanup, day_jobs
         ])
         .setup(move |app| {
             let h = app.handle().clone();
             #[cfg(target_os = "macos")]
-            if std::env::args().any(|s| s == "--background"||s=="--wake") {
+            if std::env::args().any(|s| s == "--background" || s == "--wake") {
                 h.set_dock_visibility(false)?;
             }
-            if std::env::args().any(|s| s == "--reopen") {
+            if std::env::args().any(|s| s == "--reopen" || s.starts_with("--agent-request=")) {
                 return Err("single instance forwarding failed".into());
             }
             let smoke = std::env::args().any(|s| s == "--smoke");
@@ -383,16 +479,21 @@ fn main() {
             let mut db = Connection::open(&path)?;
             engine::init(&db)?;
             engine::recover(&mut db, now())?;
-            let settings=if smoke{None}else{channels::Settings::load(&dir)?};
-            if let Some(config)=&settings{channels::configure(&mut db,config)?}
-            else{
-              db.execute_batch("UPDATE channels SET enabled=0; INSERT OR REPLACE INTO channels VALUES('desktop','desktop',1,1),('mobile','mock',1,1);")?;
-            }
+            let (settings, paused_channels) = if smoke {
+                (None, false)
+            } else {
+                channels::startup(&mut db, &dir)?
+            };
             app.manage(Core {
-                settings,route:Mutex::new(None),
+                path: path.clone(),
+                preview: Mutex::new(None),
+                paused_channels,
+                settings,
+                route: Mutex::new(None),
                 tx,
                 status: Mutex::new(snapshot(&db)?),
                 rendered: AtomicBool::new(false),
+                batch: Mutex::new(Batch::default()),
             });
             #[cfg(target_os = "macos")]
             {
@@ -437,7 +538,7 @@ fn main() {
                     eprintln!("托盘不可用 {e}")
                 }
             }
-            if !std::env::args().any(|s| s == "--background"||s=="--wake") {
+            if !std::env::args().any(|s| s == "--background" || s == "--wake") {
                 show(&h)?;
             }
             if smoke {
@@ -473,6 +574,7 @@ fn main() {
                         Err(_) => None,
                     };
                 }
+                *h.state::<Core>().batch.lock().unwrap() = Batch::default();
                 drop(db);
                 drop(lock);
                 if smoke {

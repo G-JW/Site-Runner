@@ -146,6 +146,28 @@ pub fn edit(db: &mut Connection, op: &str, v: &Value) -> Result<()> {
     let tx = db.transaction()?;
     let ts = runner::now();
     match op {
+        "move" => {
+            let group = v["group"].as_str().ok_or("缺少目标分组")?.trim();
+            let ids: Vec<String> = serde_json::from_value(v["ids"].clone())?;
+            if ids.is_empty() || ids.len() > 500 {
+                return Err("每次可移动 1 至 500 项".into());
+            }
+            let mut sites = list(&tx)?
+                .into_iter()
+                .filter(|s| ids.contains(&s.id))
+                .collect::<Vec<_>>();
+            if sites.len() != ids.len() {
+                return Err("任务已变化，请重新选择".into());
+            }
+            let daily = dashboard::daily(&tx)?;
+            for s in &mut sites {
+                if s.group != group {
+                    s.group = group.to_owned();
+                    put(&tx, s)?;
+                    refresh(&tx, s, ts, &daily)?;
+                }
+            }
+        }
         "import" => {
             let mut rows: Vec<Site> = serde_json::from_value(v.clone())?;
             if rows.len() > 500 || v.to_string().len() > 10_000_000 {

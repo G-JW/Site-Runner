@@ -61,6 +61,14 @@
           aria-label="搜索名称或分组"
         />
       </p>
+      <div class="row" id="moveBar" hidden>
+        <input
+          id="destination"
+          placeholder="目标分组，留空移至未分类"
+          aria-label="目标分组"
+        /><button id="moveSites"></button
+        ><button id="clearSelection">取消选择</button>
+      </div>
       <div id="sites"></div>
       <details>
         <summary>分组计划</summary>
@@ -77,10 +85,36 @@
     <section id="log" class="panel" hidden>
       <h2 id="noticeHeading">模拟通知</h2>
       <div id="messages"></div>
+      <hr />
       <h2>尝试历史</h2>
+      <p class="row">
+        <input type="date" id="filterDay" aria-label="归属日期" /><select
+          id="filterSite"
+          aria-label="按任务筛选"
+        ></select
+        ><select id="filterStatus" aria-label="按状态筛选">
+          <option value="">全部状态</option>
+          <option value="success">已完成</option>
+          <option value="failed">失败</option>
+          <option value="unknown">待核对</option>
+          <option value="running">运行中</option></select
+        ><button id="resetFilter">重置</button>
+      </p>
       <div id="attempts"></div>
+      <p class="row">
+        <button id="earlier">上一页</button><span id="pageNo"></span
+        ><button id="more">下一页</button>
+      </p>
     </section>
     <section id="settings" class="panel" hidden>
+      <label
+        >外观<select id="theme">
+          <option value="system">跟随系统</option>
+          <option value="light">浅色</option>
+          <option value="dark">深色</option>
+        </select></label
+      >
+      <hr />
       <h2>后台运行</h2>
       <p>关窗后计划继续，退出程序才会停止。推荐登录系统后在后台启动。</p>
       <div class="row">
@@ -90,6 +124,33 @@
       <hr />
       <h3>通知</h3>
       <p id="routeInfo"></p>
+      <div id="testRoutes" class="row"></div>
+      <hr />
+      <h3>本机 Agent 接入</h3>
+      <p>
+        默认关闭草稿写入。授权后，此电脑上当前用户的相应接口可在 24
+        小时内提交禁用模拟草稿。试运行与启用分别需要在自动化页确认。
+      </p>
+      <div id="permissions"></div>
+      <hr />
+      <h3>本地历史</h3>
+      <p>
+        仅清理已结束的尝试明细，保留每日统计、未决提交及防重记录。预览有效期为
+        10 分钟。
+      </p>
+      <div class="row">
+        保留<input
+          aria-label="保留天数"
+          id="keep"
+          type="number"
+          min="1"
+          max="3650"
+          value="90"
+        />天<button id="preview">预览清理</button
+        ><button id="clean" hidden>确认清理</button>
+      </div>
+      <p id="cleanInfo"></p>
+      <hr />
       <button id="quit">退出程序</button>
     </section>
     <footer id="foot">本地验证 · 仅模拟站点和通知</footer>

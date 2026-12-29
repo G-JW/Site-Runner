@@ -159,3 +159,54 @@ pub fn review(db: &mut Connection, row: i64, step: &str) -> Result<()> {
     tx.commit()?;
     Ok(())
 }
+
+pub fn authorize(db: &Connection, client: &str, allow: bool) -> Result<()> {
+    if !matches!(client, "cli" | "mcp") {
+        return Err("未知客户端".into());
+    }
+    db.execute(
+        "INSERT OR REPLACE INTO permissions VALUES(?,?)",
+        params![
+            client,
+            if allow {
+                crate::runner::now() + 86400
+            } else {
+                0
+            }
+        ],
+    )?;
+    Ok(())
+}
+pub fn serve(db: &mut Connection, req: &Value, mcp: bool) -> Option<Value> {
+    let client = if mcp { "mcp" } else { "cli" };
+    let tool = if mcp { &req["params"] } else { req };
+    let op = match tool["name"].as_str() {
+        Some("contract") => "contract",
+        Some("validate") => "validate",
+        Some("save_draft") => "save_draft",
+        _ => "other",
+    };
+    let ts = crate::runner::now();
+    let allowed = op != "save_draft"
+        || db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM permissions WHERE client=? AND expires>?)",
+                params![client, ts],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(false);
+    let logged = db
+        .execute(
+            "INSERT INTO access_log VALUES(?,?,?,?)",
+            params![ts, client, op, allowed],
+        )
+        .is_ok();
+    if !allowed || !logged {
+        return Some(if mcp {
+            json!({"jsonrpc":"2.0","id":req["id"],"result":{"isError":true,"content":[{"type":"text","text":"authorization required"}]}})
+        } else {
+            json!({"error":"authorization required"})
+        });
+    }
+    dispatch(db, req, mcp)
+}

@@ -34,6 +34,16 @@ pub fn message(
             "【有问题】"
         };
         (format!("{prefix}Site Runner · {done}/{n} · {} 月 {} 日",date.month(),date.day()),format!("完成 {done} 项（原本已签到 {} 项，已恢复 {} 项），失败 {} 项，待核对 {} 项，遗漏或停止 {} 项。",s["already"],s["recovered"],s["failed"],s["unknown"],s["missed"]))
+    } else if kind == "test" {
+        (
+            "【测试】Site Runner".into(),
+            format!("{day} · 中文通知测试。本消息不会运行站点。"),
+        )
+    } else if kind == "channel" {
+        (
+            "【有问题】Site Runner · 通知未送达".into(),
+            "请检查通知渠道和授权，在记录中单独重试消息。".into(),
+        )
     } else {
         let (reason, hint) = match code {
             "LOGIN_REQUIRED" => ("登录失效", "请重新登录并复查。"),
@@ -120,7 +130,26 @@ pub fn record(
         0 | 408 | 429 | 500..=599 if now + delay < created + 86400 => "pending",
         _ => "failed",
     };
-    db.execute("UPDATE deliveries SET state=?,response=?,next_try=?,uncertain=max(uncertain,?) WHERE event=? AND channel=?",params![state,status,now+delay,status==0,id,m.channel])?;
+    let tx = db.unchecked_transaction()?;
+    let changed=tx.execute("UPDATE deliveries SET state=?,response=?,next_try=?,uncertain=max(uncertain,?) WHERE event=? AND channel=? AND state='sending' AND tries=?",params![state,status,now+delay,status==0,id,m.channel,tries+1])?;
+    if changed == 1
+        && m.channel != "desktop"
+        && matches!(m.kind.as_str(), "alert" | "daily" | "test")
+    {
+        if state == "failed" {
+            if tx.execute("INSERT INTO events(day,kind,scope,reason,created,snapshot)
+              SELECT ?1,'channel',?2,'DELIVERY_FAILED',?3,?4 WHERE NOT EXISTS(SELECT 1 FROM events WHERE kind='channel' AND scope=?2 AND resolved=0)",
+              params![m.day,m.channel,now,json!({"day":m.day}).to_string()])?==1{
+                tx.execute("INSERT INTO deliveries(event,channel,revision) SELECT ?,id,revision FROM channels WHERE id='desktop' AND enabled",[tx.last_insert_rowid()])?;
+            }
+        } else if state == "accepted" {
+            tx.execute(
+                "UPDATE events SET resolved=1 WHERE kind='channel' AND scope=? AND resolved=0",
+                [m.channel],
+            )?;
+        }
+    }
+    tx.commit()?;
     Ok(())
 }
 pub fn drain(
@@ -171,4 +200,18 @@ pub fn post(m: &Message, destination: Endpoint, token: Option<&str>) -> (u16, Op
         ),
         Err(_) => (0, None),
     }
+}
+
+pub fn enqueue_test(db: &Connection, channel: &str, now: i64) -> Result<()> {
+    let tx = db.unchecked_transaction()?;
+    let day = crate::dashboard::day(now);
+    tx.execute(
+        "INSERT INTO events(day,kind,scope,reason,created,snapshot) VALUES(?,'test',?,'TEST',?,?)",
+        params![day, channel, now, json!({"day":day}).to_string()],
+    )?;
+    if tx.execute("INSERT INTO deliveries(event,channel,revision) SELECT ?,id,revision FROM channels WHERE enabled AND id=?",params![tx.last_insert_rowid(),channel])?!=1{
+        return Err("此渠道已停用".into());
+    }
+    tx.commit()?;
+    Ok(())
 }

@@ -1,33 +1,57 @@
-# Site Runner 2.0 本地验证程序
+# Site Runner 2.0 本地验证版
 
-与 0.4.4 并存。程序只接受内置模拟任务，使用独立标识 com.siterunner.lab。尚未接管日常调度、账号、正式数据和更新渠道。
+本程序使用独立标识 `com.siterunner.lab`，与 0.4.4 并存。任务只访问内置回环站点。日常任务、私人脚本、账号档案和旧版更新渠道仍由 0.4.4 管理。请保留原版。
 
-## 复现
+## 试用
 
-在项目根目录安装锁定的 pnpm 依赖，准备 Rust stable、Tauri 2 系统依赖、Node 24 和 Edge。开发程序需要源码路径及 PATH 中的 node。
+1. 打开 Site Runner Lab。首次使用可在设置选择「暂不」，无需开启登录自启。
+2. 在没有当天计划的新库中，进入自动化，点击「5 秒后运行一次」。关窗会释放页面，后台继续运行。重新打开应用或用托盘恢复。
+3. 当天应显示完成 2/3，一项原本已签，一项新写入。记录中有两条即时告警和一条手机日报。默认全部模拟接收。
+4. 在首页选择「模拟重新登录」。恢复后完成 3/3，累计写入两次，原日报仍保留 2/3。若提交结果未知，只能核对。
+5. 在记录中按归属日期、任务和结果查找每次尝试。清理先预览，十分钟内复核。仅清理过期明细，保留未知结果、任务、写入计数和防重登记。
+6. 退出请使用设置或托盘中的退出命令。不要把临时构建用于日常自启。
+
+自动化支持场景、档案标识、分组、批量移动、复制和停用。全局每日计划接管启用项，暂停后恢复任务自身的手动、分组或五段 Cron 计划。规则导出取当前搜索范围，导入作为停用副本。请只使用虚构名称和档案标识。
+
+## 构建与回归
+
+从仓库根目录运行。需要 Rust stable、Tauri 2 系统依赖、Node 24、pnpm 和 Microsoft Edge。以下命令使用 POSIX shell。
 
 ```sh
-node --test v2/tests/*.test.mjs
-cargo run --locked --manifest-path v2/Cargo.toml -- --smoke
-cargo run --locked --manifest-path v2/Cargo.toml -- --smoke --no-tray
-cargo run --locked --manifest-path v2/Cargo.toml
+export CARGO_TARGET_DIR="$PWD/target"
+pnpm install --frozen-lockfile
+cargo build --locked --manifest-path v2/Cargo.toml
+cargo test --locked --manifest-path v2/Cargo.toml
+node --test --test-concurrency=1 v2/tests/*.test.mjs
+target/debug/site-runner-lab --smoke --no-tray
+target/debug/site-runner-lab --smoke --cycles
+target/debug/site-runner-lab --smoke --measure
 ```
 
-最后一条打开交互窗口。安排测试后关窗，5 秒后执行。重复启动或从托盘打开查看结果。退出请用窗口内或托盘菜单的退出按钮。自启开关仅用于验证当前开发程序，默认不变更系统配置。不要将临时构建用作日常自启程序。
+冒烟测试前先退出其他验证版实例。测试使用临时数据库和模拟通知。cycles 重复开关 50 次，measure 在恢复关窗后驻留 65 秒供外部采样。交互运行时省略参数。手动录制试验可用 `node v2/record.mjs` 打开回环页和 Inspector，勿输入个人资料。
 
-可选命令 `node v2/record.mjs` 仅供手动测试。它打开本地模拟页与 Inspector，关闭后验证录制转换并清除临时文件。不应在录制窗口输入个人信息或访问其他网站。
+macOS 可从空的目标应用路径运行以下命令。生成的本机临时签名包包含 Node、Playwright 和验证程序，仍依赖系统 Edge。
 
-## P1 验证记录
+```sh
+cargo build --manifest-path v2/Cargo.toml --locked --release --features custom-protocol
+node v2/mac-lab.mjs
+```
 
-基线 997dd74，macOS arm64。单次执行器 1/1，带托盘与跳过托盘的窗口测试 2/2。两次均按程序请求关闭窗口，在无 WebView 时启动子进程，旧版脚本执行录制转换样例，模拟网站收到一次写入，页面剩余 0，Node 退出。再次启动后窗口数 1，前端通过 IPC 回报结果。测试使用临时库，禁用自启操作。未向实际渠道发送消息。
+## CLI 和 Agent
 
-尚待验证 Windows 和 Linux 桌面、实际点击托盘及关闭按钮、50 次循环、交互式录制、登录项注册与重启、安装签名和资源指标。构建检查不能替代这些操作。旧功能索引见 [BASELINE.md](BASELINE.md)。
+`target/debug/runnerctl --help` 列出单次运行与查询命令。用 `--user-data` 指定独立验证目录。CLI 单次运行和窗口互斥。请勿指向正式数据库。长稳验证使用 `target/debug/runnerctl soak <全新目录>`，按 UTC 整点运行，检查 progress.jsonl，在目录中创建 STOP 可中止。
 
-## P2 首轮故障验证
+`runnerctl cli <验证目录>` 和 `runnerctl mcp <验证目录>` 通过标准输入输出逐行处理 JSON。前者可依次输入以下请求。后者用 MCP tools/call 调用同名工具。
 
-基线 aac786a，macOS arm64。运行 `cargo test --locked --manifest-path v2/Cargo.toml`，3 项通过。Node 测试现为 5 项通过，含许可拒绝和允许，实际 POST 各 0 和 1 次。
+```jsonl
+{"name":"contract"}
+{"name":"validate","arguments":{"version":"checkin/v2","id":"demo","expected":0,"request":"demo-1","name":"ready","cron":"0 9 * * *"}}
+```
 
-- 此阶段限定在 2026-12-29 固定三站样本。每次点击安排测试都会创建独立的模拟服务器和数据集。许可只覆盖样本中可写的 ready 站点。Node 在收到 Rust 的明确应答前不点击。Rust 校验整组样本的结果、写入与页面数后提交记录。
-- 同一模拟数据集重复建项、重复领取、过时代次及重复许可均有测试。临时磁盘库重开曾复现租约仍有效时接受迟到结果的问题。现已在恢复时把有意图且无终态的项目列为待核对，保留动作登记，拒绝迟到结果。
-- SQLite 触发器模拟投递表写入失败，终态与事件共同回滚。健康路径有一条桌面异常、手机异常和手机日报各一条待发记录。没有投递进程，记录只用于检查事务。
-- 本阶段未完成通用计划版本、逐项独立调度、睡眠与跨日补建、等待中退出后的续跑、实际渠道和日历。锁与登记只针对验证程序，不能用于真实账户。下一步先补齐逐项恢复、配置变更与时区用例，再开放标准签到契约。
+save_draft 复用 validate 参数，默认拒绝。设置里可按 CLI 或 MCP 接口授权 24 小时或撤销。同一接口内不区分进程身份。草稿保存后仍禁用，试运行和激活分开确认。契约见 [contract.json](contract.json)。
+
+## 通知
+
+默认只产生模拟回执。验证版数据目录下的 channels.private.json 会在启动时启用自定义投递，可选字段为 desktop 布尔值、ntfy_url 服务根地址、topic、token 和 webhook。远程地址使用 HTTPS。Unix 文件权限应为 600。配置生效后模拟任务也会向所配渠道发送消息，只有在获准的测试环境中才可启用。不要将配置放进仓库或分享。格式错误会暂停投递，修复后重启。系统或服务接收请求仍需在设备上核对显示效果。
+
+参见 [验收记录](VALIDATION.md) 与 [旧版回归索引](BASELINE.md)。

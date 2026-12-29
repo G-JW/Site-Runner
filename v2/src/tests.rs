@@ -461,3 +461,285 @@ fn deleting_only_future_jobs_settles_day() {
     assert_eq!(count(&db, "events"), 1);
     assert_eq!(count(&db, "attempts"), 1);
 }
+#[test]
+fn mailbox_expiry_and_revocation() {
+    use crate::{agent, mailbox};
+    let mut db = setup();
+    let id = "0123456789abcdef0123456789abcdef";
+    let dir = std::env::temp_dir().join(format!("runner-mail-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let request = serde_json::json!({"mcp":false,"request":{"name":"save_draft","arguments":{"id":"local","request":"key","expected":0,"name":"ready","version":"checkin/v2","cron":"0 9 * * *"}}});
+    assert!(mailbox::process(&mut db, &dir, "../../bad").is_err());
+    for expected in [false, true, false] {
+        agent::authorize(&db, "cli", expected).unwrap();
+        std::fs::write(dir.join(format!("in-{id}")), request.to_string()).unwrap();
+        mailbox::process(&mut db, &dir, id).unwrap();
+        let path = dir.join(format!("out-{id}"));
+        let reply: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(reply["revision"] == 1, expected);
+        std::fs::remove_file(path).unwrap();
+    }
+    assert_eq!(count(&db, "drafts"), 1);
+    std::fs::remove_dir(&dir).unwrap();
+}
+#[test]
+fn history_pages_and_cleanup_only_remove_previewed_details() {
+    use crate::history::*;
+    let db = setup();
+    for i in 0..51 {
+        let id = schedule(&db, &Task::demo("one", "a"), DAY, i, 200).unwrap();
+        db.execute(
+            "INSERT INTO attempts VALUES(?,1,1,2,0,'final','ALREADY_DONE')",
+            [id],
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        page(&db, DAY, "one", "success", 0)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        50
+    );
+    assert_eq!(
+        page(&db, DAY, "one", "success", 1)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let plan = preview(&db, 9000000, 90).unwrap();
+    assert!(clean(&db, &plan, 9000601).is_err());
+    let plan = preview(&db, 9000000, 90).unwrap();
+    db.execute("UPDATE attempts SET ended=9000000 WHERE job=1", [])
+        .unwrap();
+    assert!(clean(&db, &plan, 9000001).is_err());
+    let plan = preview(&db, 9000000, 90).unwrap();
+    db.execute("UPDATE attempts SET writes=1 WHERE job=2", [])
+        .unwrap();
+    assert_eq!(clean(&db, &plan, 9000001).unwrap(), 50);
+    assert_eq!(
+        db.query_row("SELECT total FROM archived_writes WHERE job=2", [], |r| r
+            .get::<_, i64>(
+            0
+        ))
+        .unwrap(),
+        1
+    );
+    assert_eq!(count(&db, "jobs"), 51);
+}
+#[test]
+fn malformed_private_config_pauses_only_delivery() {
+    let mut db = setup();
+    let dir = std::env::temp_dir().join(format!("runner-invalid-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("channels.private.json");
+    std::fs::write(&file, "{").unwrap();
+    db.execute(
+        "INSERT INTO deliveries(event,channel,revision,next_try) VALUES(NULL,'desktop',1,0)",
+        [],
+    )
+    .unwrap();
+    assert!(crate::channels::startup(&mut db, &dir).unwrap().1);
+    assert_eq!(
+        crate::dashboard::delay_with_channels(&db, false).unwrap(),
+        900
+    );
+    assert_eq!(count(&db, "deliveries"), 1);
+    let id = add(&mut db, "one", "A", 10);
+    assert!(claim(&mut db, id, 10).unwrap().is_some());
+    std::fs::remove_file(file).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+#[test]
+fn calendar_keeps_early_failures_on_busy_days() {
+    let mut db = setup();
+    let first = add(&mut db, "first", "A", 1);
+    db.execute("WITH RECURSIVE n(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM n WHERE i<1002)
+ INSERT INTO jobs(task,spec,day,due,cutoff,logical) SELECT task,spec,day,i,cutoff,i||'-extra' FROM jobs,n WHERE id=?",[first]).unwrap();
+    let jobs = crate::dashboard::details(&db, DAY).unwrap();
+    assert_eq!(jobs.as_array().unwrap().len(), 1002);
+    assert_eq!(jobs[1001]["id"], first);
+}
+#[test]
+fn group_move_is_atomic_and_refreshes_inherited_plans() {
+    use crate::catalog::{edit, list, save};
+    use serde_json::json;
+    let mut db = setup();
+    let id=save(&mut db,&json!({"name":"move","group":"","adapter":"ready","enabled":true,"cron":"inherit","profile":"A"})).unwrap();
+    edit(
+        &mut db,
+        "group",
+        &json!({"group":"work","cron":"10 8 * * *"}),
+    )
+    .unwrap();
+    assert!(edit(
+        &mut db,
+        "move",
+        &json!({"group":"work","ids":[id,"removed"]})
+    )
+    .is_err());
+    assert_eq!(list(&db).unwrap().last().unwrap().group, "");
+    edit(&mut db, "move", &json!({"group":"work","ids":[id]})).unwrap();
+    assert_eq!(count(&db, "versions"), 1);
+}
+#[test]
+fn notification_tests_and_channel_incidents_are_isolated() {
+    use crate::notify::*;
+    let mut db = setup();
+    assert!(enqueue_test(&db, "absent", 10).is_err());
+    enqueue_test(&db, "mobile", 11).unwrap();
+    drain(&mut db, 12, |m| {
+        assert_eq!(m.kind, "test");
+        assert_eq!(m.channel, "mobile");
+        (200, None)
+    })
+    .unwrap();
+    assert_eq!(count(&db, "jobs"), 0);
+    let a = add(&mut db, "one", "A", 15);
+    let l = claim(&mut db, a, 15).unwrap().unwrap();
+    finish(&mut db, &l, 16, "LOGIN_REQUIRED").unwrap();
+    drain(&mut db, 17, |m| {
+        if m.channel == "mobile" {
+            (401, None)
+        } else {
+            (200, None)
+        }
+    })
+    .unwrap();
+    let mut seen = 0;
+    drain(&mut db, 18, |m| {
+        seen += 1;
+        assert_eq!(m.kind, "channel");
+        assert_eq!(m.channel, "desktop");
+        (401, None)
+    })
+    .unwrap();
+    assert_eq!(seen, 1);
+    drain(&mut db, 19, |_| panic!()).unwrap();
+    assert_eq!(count(&db, "jobs"), 1);
+}
+
+// Run this test in a separate copy of the test harness so the supervisor can
+// terminate it without running Drop or unwinding SQLite transactions.
+#[test]
+fn forced_exit_boundaries() {
+    use crate::notify;
+    use std::{
+        fs,
+        process::Command,
+        thread,
+        time::{Duration, Instant},
+    };
+    const CHILD: &str = "SITE_RUNNER_CRASH_FIXTURE";
+    if let Ok(phase) = std::env::var(CHILD) {
+        let checkpoint = |name: &str| {
+            if phase == name {
+                fs::write("ready", name).unwrap();
+                thread::sleep(Duration::from_secs(25));
+                panic!("supervisor missed checkpoint");
+            }
+        };
+        let mut db = Connection::open("core.sqlite").unwrap();
+        init(&db).unwrap();
+        let id = add(&mut db, "one", "A", 10);
+        let l = claim(&mut db, id, 10).unwrap().unwrap();
+        checkpoint("claimed");
+        checkpoint("before_intent");
+        assert!(permit(&mut db, &l, 11).unwrap());
+        checkpoint("intent");
+        fs::write("site_receipt", "accepted").unwrap();
+        checkpoint("submitted");
+        assert!(fs::read_to_string("site_receipt").unwrap() == "accepted");
+        checkpoint("verified");
+        assert!(finish(&mut db, &l, 12, "CHECKED_IN").unwrap());
+        checkpoint("committed");
+        let msg = notify::take(&mut db, 13).unwrap().pop().unwrap();
+        checkpoint("before_send");
+        fs::write("channel_receipt", msg.message.id.to_string()).unwrap();
+        checkpoint("after_send");
+        notify::record(&db, msg, 14, 200, None).unwrap();
+        checkpoint("recorded");
+        panic!("unknown phase");
+    }
+    for (index, phase) in [
+        "claimed",
+        "before_intent",
+        "intent",
+        "submitted",
+        "verified",
+        "committed",
+        "before_send",
+        "after_send",
+        "recorded",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = std::env::temp_dir().join(format!(
+            "runner-kill-{}-{phase}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_micros()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::forced_exit_boundaries"])
+            .env(CHILD, phase)
+            .current_dir(&dir)
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while !dir.join("ready").exists() {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "child exited at {phase}"
+            );
+            if start.elapsed().as_secs() > 15 {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("timeout at {phase}");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        child.kill().unwrap();
+        assert!(!child.wait().unwrap().success());
+        let mut db = Connection::open(dir.join("core.sqlite")).unwrap();
+        init(&db).unwrap();
+        recover(&mut db, 15).unwrap();
+        recover(&mut db, 16).unwrap();
+        assert_eq!(dir.join("site_receipt").exists(), index >= 3);
+        assert_eq!(dir.join("channel_receipt").exists(), index >= 7);
+        let s = summary(&db, DAY).unwrap();
+        if index < 2 {
+            assert_eq!(s["pending"], 1);
+            assert_eq!(count(&db, "actions"), 0);
+        } else if index < 5 {
+            assert_eq!(s["unknown"], 1);
+            assert!(retry(&mut db, 1, 17).unwrap());
+            let l = claim(&mut db, 1, 18).unwrap().unwrap();
+            assert_eq!(l.prior, Some(false));
+            assert!(!permit(&mut db, &l, 19).unwrap());
+        } else {
+            assert_eq!(s["done"], 1);
+            assert_eq!(count(&db, "deliveries"), 1);
+            assert!(claim(&mut db, 1, 17).unwrap().is_none());
+            let uncertain: bool = db
+                .query_row("SELECT uncertain FROM deliveries", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(uncertain, matches!(index, 6 | 7));
+            let outgoing = notify::take(&mut db, 18).unwrap();
+            assert_eq!(outgoing.len(), usize::from(index != 8));
+            if index == 7 {
+                assert_eq!(
+                    outgoing[0].message.id.to_string(),
+                    fs::read_to_string(dir.join("channel_receipt")).unwrap()
+                );
+            }
+        }
+        drop(db);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
