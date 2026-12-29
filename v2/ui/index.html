@@ -144,6 +144,11 @@
         ><button id="later">暂不</button>
       </div>
       <hr />
+      <h3>浏览器</h3>
+      <button id="browserCheck">检查安装状态</button>
+      <button id="installBrowser" hidden>下载托管 Chromium</button>
+      <p role="status" id="browserResult"></p>
+      <hr />
       <h3>通知</h3>
       <p id="routeInfo"></p>
       <div id="testRoutes" class="row"></div>
@@ -240,6 +245,14 @@
       /></label>
       <label><input type="checkbox" name="enabled" />启用任务</label>
       <small>全局每日计划会接管所有启用的任务。</small>
+      <details>
+        <summary>试运行当前草稿</summary>
+        <p>
+          只访问本机模拟页，先检查身份和当日状态，再按需点击一次并核验。试运行不保存任务，也不计入日报。相同档案共享当天防重记录。
+        </p>
+        <button type="button" id="tryDraft">确认模拟试运行</button>
+        <p id="trialResult" role="status"></p>
+      </details>
       <p id="editError" role="alert"></p>
       <div class="row">
         <button class="primary">保存</button

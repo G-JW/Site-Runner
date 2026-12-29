@@ -7,6 +7,16 @@ use std::{
 fn main() -> engine::Result<()> {
     let mut args = std::env::args().skip(1);
     let mode = args.next().unwrap_or_default();
+    if mode == "browsers" || mode == "install-chromium" {
+        if args.next().is_some() {
+            return Err("unexpected argument".into());
+        }
+        if mode == "install-chromium" {
+            site_runner_lab::runner::install_managed()?
+        }
+        println!("{}", site_runner_lab::runner::browser_status()?);
+        return Ok(());
+    }
     if mode == "portable" {
         std::process::exit(site_runner_lab::runner::portable(args)?);
     }

@@ -947,3 +947,28 @@ fn retention_is_opt_in_delayed_and_excludes_unknown_attempts() {
     set_retention(&db, None, 86411).unwrap();
     assert!(retention(&db).unwrap().is_null());
 }
+#[test]
+fn draft_preview_has_no_effect_on_saved_task_or_schedule() {
+    use crate::catalog;
+    let mut db = setup();
+    let before = serde_json::to_value(catalog::list(&db).unwrap()).unwrap();
+    let mut draft = before[0].clone();
+    draft["enabled"] = true.into();
+    draft["name"] = "edited".into();
+    draft["adapter"] = "ready".into();
+    let id = catalog::prepare_trial(&db, &draft, 10).unwrap();
+    let l = claim(&mut db, id, 10).unwrap().unwrap();
+    assert_eq!(l.task.source, "trial");
+    assert!(permit(&mut db, &l, 11).unwrap());
+    finish(&mut db, &l, 12, "CHECKED_IN").unwrap();
+    assert_eq!(count(&db, "events"), 0);
+    assert_eq!(count(&db, "versions"), 0);
+    assert_eq!(
+        serde_json::to_value(catalog::list(&db).unwrap()).unwrap(),
+        before
+    );
+    let second = catalog::prepare_trial(&db, &draft, 20).unwrap();
+    let repeat = claim(&mut db, second, 20).unwrap().unwrap();
+    assert_eq!(repeat.prior, Some(true));
+    assert!(!permit(&mut db, &repeat, 21).unwrap());
+}

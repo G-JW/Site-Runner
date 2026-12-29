@@ -82,25 +82,27 @@ test("calendar navigation, drafts and responsive layout in Edge", async (t) => {
     window.__TAURI__ = {
       core: {
         invoke: async (op, args) =>
-          op === "catalog"
-            ? (window.lastEdit = args)
-            : op === "templates"
-              ? templates
-              : op === "status"
-                ? data
-                : op === "day_jobs"
-                  ? data.jobs
-                  : op === "records"
-                    ? [
-                        {
-                          time: 100,
-                          name: "历史任务",
-                          code: "ALREADY_DONE",
-                          generation: 1,
-                          writes: 0,
-                        },
-                      ]
-                    : false,
+          op === "try_draft"
+            ? { code: "CHECKED_IN", writes: 1, evidence: "daily-status" }
+            : op === "catalog"
+              ? (window.lastEdit = args)
+              : op === "templates"
+                ? templates
+                : op === "status"
+                  ? data
+                  : op === "day_jobs"
+                    ? data.jobs
+                    : op === "records"
+                      ? [
+                          {
+                            time: 100,
+                            name: "历史任务",
+                            code: "ALREADY_DONE",
+                            generation: 1,
+                            writes: 0,
+                          },
+                        ]
+                      : false,
       },
       event: { listen: async (_, callback) => (window.update = callback) },
     };
@@ -167,6 +169,12 @@ test("calendar navigation, drafts and responsive layout in Edge", async (t) => {
   await page.locator("[data-view=plans]").click();
   await page.getByText("恢复未保存的草稿").click();
   await expect(page.locator("[name=name]")).toHaveValue("测试任务");
+  await page.locator("[name=profile]").fill("A");
+  await page.locator("#siteForm summary").click();
+  await page.locator("#tryDraft").click();
+  await expect(page.locator("#trialResult")).toContainText("签到成功");
+  await page.locator("[name=profile]").fill("B");
+  await expect(page.locator("#trialResult")).toBeEmpty();
   await page.locator("#discard").click();
   await page.locator("[data-view=settings]").click();
   await page.locator("#language").selectOption("en");

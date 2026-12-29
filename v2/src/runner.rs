@@ -174,18 +174,31 @@ fn node_command(file: &str) -> Result<Command> {
     let binary = std::env::current_exe()?;
     let bin = binary.parent().ok_or("无法定位执行器")?;
     let assets = bin.join("../Resources");
-    let packaged = cfg!(target_os = "macos") && bin.ends_with("Contents/MacOS");
+    let packaged = if cfg!(target_os = "macos") {
+        bin.ends_with("Contents/MacOS")
+    } else {
+        bin.ends_with("bin") && assets.join("worker.mjs").is_file()
+    };
+    if cfg!(feature = "custom-protocol") && !packaged {
+        return Err("缺少验证版运行组件".into());
+    }
     let worker = if packaged {
         assets.join(file)
     } else {
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(file)
     };
     let mut cmd = if packaged {
-        Command::new(bin.join("node"))
+        Command::new(bin.join(format!("node{}", std::env::consts::EXE_SUFFIX)))
     } else {
         Command::new("node")
     };
     cmd.env_remove("NODE_OPTIONS").env_remove("NODE_PATH");
+    if let Some(cache) = dirs::cache_dir() {
+        cmd.env(
+            "PLAYWRIGHT_BROWSERS_PATH",
+            cache.join("com.siterunner.lab").join("browsers"),
+        );
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -232,4 +245,22 @@ impl Recorder {
 pub fn portable(args: impl Iterator<Item = String>) -> Result<i32> {
     let status = node_command("portable.mjs")?.args(args).status()?;
     Ok(status.code().unwrap_or(1))
+}
+
+pub fn browser_status() -> Result<Value> {
+    let output = node_command("browsers.mjs")?.output()?;
+    if !output.status.success() {
+        return Err("浏览器检查失败".into());
+    }
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+pub fn install_managed() -> Result<()> {
+    if dirs::cache_dir().is_none() {
+        return Err("无法确定本机缓存目录".into());
+    }
+    let status = node_command("browsers.mjs")?.arg("install").status()?;
+    if !status.success() || browser_status()?["chromium"] != true {
+        return Err("下载未完成，请检查网络或磁盘空间".into());
+    }
+    Ok(())
 }

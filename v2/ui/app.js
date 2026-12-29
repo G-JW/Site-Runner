@@ -718,11 +718,39 @@ function edit(s) {
   el("custom").hidden = el("policy").value !== "custom";
   if (el("custom").hidden) form.elements.cron.value = "";
   el("editError").textContent = "";
+  el("trialResult").textContent = "";
   el("editor").showModal();
 }
 el("policy").onchange = () =>
   (el("custom").hidden = el("policy").value !== "custom");
-form.oninput = () => (prefs.draft = JSON.stringify(siteValue()));
+form.oninput = () => {
+  prefs.draft = JSON.stringify(siteValue());
+  el("trialResult").textContent = "";
+};
+el("tryDraft").onclick = async () => {
+  if (!form.reportValidity()) return;
+  const value = siteValue(),
+    label = el("trialResult");
+  if (el("policy").value === "custom" && !value.cron.trim()) {
+    label.textContent = tr("请填写 Cron");
+    return;
+  }
+  const controls = [...form.elements].filter((x) => !x.disabled);
+  controls.forEach((x) => (x.disabled = true));
+  label.textContent = tr("正在执行");
+  try {
+    const report = await invoke("try_draft", { value });
+    label.textContent =
+      (codes[report.code] || report.code) +
+      tr(" · 写入 ") +
+      (report.writes ?? tr("未知")) +
+      (report.evidence ? " · " + report.evidence : "");
+  } catch (err) {
+    label.textContent = String(err);
+  } finally {
+    controls.forEach((x) => (x.disabled = false));
+  }
+};
 el("discard").onclick = () => {
   delete prefs.draft;
   el("editor").close();
@@ -1217,4 +1245,36 @@ el("updates").onclick = async () => {
   } finally {
     b.disabled = false;
   }
+};
+
+let confirmInstall = false;
+async function inspectBrowsers(install) {
+  const check = el("browserCheck"),
+    download = el("installBrowser"),
+    output = el("browserResult");
+  check.disabled = download.disabled = true;
+  confirmInstall = false;
+  download.textContent = tr("下载托管 Chromium");
+  output.textContent = install ? tr("正在下载，请等待完成") : tr("正在检查");
+  try {
+    const result = await invoke("browsers", { install });
+    download.hidden = result.chromium;
+    output.textContent = Object.entries({
+      msedge: "Edge",
+      chrome: "Chrome",
+      chromium: "Chromium",
+    })
+      .map(([k, name]) => name + " · " + tr(result[k] ? "已安装" : "未检测到"))
+      .join(" / ");
+  } catch (err) {
+    output.textContent = String(err);
+  } finally {
+    check.disabled = download.disabled = false;
+  }
+}
+el("browserCheck").onclick = () => inspectBrowsers(false);
+el("installBrowser").onclick = () => {
+  if (confirmInstall) return inspectBrowsers(true);
+  el("installBrowser").textContent = tr("确认下载到验证版专用缓存");
+  confirmInstall = true;
 };

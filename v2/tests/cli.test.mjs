@@ -91,3 +91,18 @@ test("failure screenshots stay in local history and out of CLI output", async (t
     db.close();
   }
 });
+test("browser inventory is read-only and returns availability only", () => {
+  const r = spawnSync(
+    process.env.RUNNER_CTL || "target/debug/runnerctl",
+    ["browsers"],
+    { encoding: "utf8", timeout: 15000 },
+  );
+  assert.equal(r.status, 0, r.stderr);
+  const inventory = JSON.parse(r.stdout);
+  assert.deepEqual(Object.keys(inventory).sort(), [
+    "chrome",
+    "chromium",
+    "msedge",
+  ]);
+  assert.ok(Object.values(inventory).every((v) => typeof v === "boolean"));
+});

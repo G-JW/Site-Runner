@@ -1,4 +1,14 @@
 window.englishLabels = {
+  检查安装状态: "Check installation",
+  "下载托管 Chromium": "Download managed Chromium",
+  确认下载到验证版专用缓存: "Confirm download to the lab cache",
+  "正在下载，请等待完成": "Downloading. Please wait.",
+  正在检查: "Checking…",
+  已安装: "Installed",
+  未检测到: "Not found",
+  试运行当前草稿: "Trial the current draft",
+  "只访问本机模拟页，先检查身份和当日状态，再按需点击一次并核验。试运行不保存任务，也不计入日报。相同档案共享当天防重记录。":
+    "Only the local fixture opens. Verify identity and daily status before a single click and verification. The trial stays out of the saved task and daily report. The same profile shares duplicate protection.",
   首页: "Home",
   自动化: "Automation",
   记录: "History",

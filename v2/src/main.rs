@@ -24,6 +24,7 @@ use tauri_plugin_autostart::ManagerExt;
 
 enum Request {
     Schedule,
+    TryDraft(Value, Sender<Result<Value, String>>),
     Clean(
         site_runner_lab::history::Preview,
         Sender<Result<usize, String>>,
@@ -132,6 +133,20 @@ fn day_jobs(app: AppHandle, date: String) -> Result<Value, String> {
     details(&db, &date).map_err(|e| e.to_string())
 }
 #[tauri::command]
+async fn browsers(install: bool) -> Result<Value, String> {
+    if install && std::env::args().any(|s| s == "--smoke") {
+        return Err("隔离测试不安装浏览器".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        if install {
+            site_runner_lab::runner::install_managed().map_err(|e| e.to_string())?
+        }
+        site_runner_lab::runner::browser_status().map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
 async fn check_update() -> Result<Value, String> {
     if std::env::args().any(|s| s == "--smoke") {
         return Err("隔离测试不访问 GitHub".into());
@@ -196,6 +211,19 @@ async fn cleanup(app: AppHandle, days: Option<i64>) -> Result<usize, String> {
         .await
         .map_err(|e| e.to_string())?
     }
+}
+#[tauri::command]
+async fn try_draft(app: AppHandle, value: Value) -> Result<Value, String> {
+    let (reply, rx) = mpsc::channel();
+    app.state::<Core>()
+        .tx
+        .send(Request::TryDraft(value, reply))
+        .map_err(|_| "核心已退出")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        rx.recv().unwrap_or_else(|_| Err("核心已退出".into()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 async fn catalog(app: AppHandle, op: String, value: Value) -> Result<(), String> {
@@ -281,6 +309,10 @@ fn cycle(h: &AppHandle, db: &mut Connection, req: Option<Request>) -> engine::Re
             let _ = reply.send(
                 site_runner_lab::history::clean(db, &preview, now()).map_err(|e| e.to_string()),
             );
+        }
+        Some(Request::TryDraft(value, reply)) => {
+            let _ = reply
+                .send(site_runner_lab::catalog::try_draft(db, &value).map_err(|e| e.to_string()));
         }
         Some(Request::Agent(id)) => {
             site_runner_lab::mailbox::process(db, &h.path().app_data_dir()?, &id)?
@@ -517,6 +549,8 @@ fn main() {
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
+            browsers,
+            try_draft,
             check_update,
             action,
             status,

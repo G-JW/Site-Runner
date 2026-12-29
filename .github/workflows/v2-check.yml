@@ -49,3 +49,26 @@ jobs:
           else
             target/debug/site-runner-lab --smoke --no-tray
           fi
+      - name: Assemble unpacked local lab without publishing
+        run: |
+          cargo build --locked --features custom-protocol --manifest-path v2/Cargo.toml
+          node v2/package-lab.mjs --debug
+      - name: Exercise bundled CLI and desktop outside the checkout
+        timeout-minutes: 4
+        shell: bash
+        env:
+          WEBKIT_DISABLE_DMABUF_RENDERER: '1'
+        run: |
+          set -eu
+          bin="$PWD/target/Site Runner Lab/bin"
+          suffix=""
+          if [ "$RUNNER_OS" = macOS ]; then bin="$PWD/target/Site Runner Lab.app/Contents/MacOS"; fi
+          if [ "$RUNNER_OS" = Windows ]; then suffix=".exe"; bin="$(cygpath -m "$bin")"; fi
+          export RUNNER_CTL="$bin/runnerctl$suffix"
+          node --test --test-concurrency=1 v2/tests/cli.test.mjs v2/tests/migration.test.mjs v2/tests/portable.test.mjs
+          cd "$RUNNER_TEMP"
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a dbus-run-session -- "$bin/site-runner-lab" --smoke --no-tray
+          else
+            "$bin/site-runner-lab$suffix" --smoke --no-tray
+          fi

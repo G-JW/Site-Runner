@@ -78,7 +78,7 @@ pub fn refresh(db: &Connection, s: &Site, ts: i64, daily: &Value) -> Result<()> 
     t.catch_up = source == "daily" && daily["catchUp"] != false;
     planner::revise(db, &t, ts, enabled)
 }
-fn put(db: &Connection, s: &mut Site) -> Result<()> {
+fn validate_site(s: &Site) -> Result<()> {
     if !matches!(s.browser.as_str(), "msedge" | "chrome" | "chromium")
         || s.name.trim().is_empty()
         || s.profile.trim().is_empty()
@@ -109,6 +109,10 @@ fn put(db: &Connection, s: &mut Site) -> Result<()> {
     {
         return Err("请检查名称、档案、模拟场景和五段 Cron".into());
     }
+    Ok(())
+}
+fn put(db: &Connection, s: &mut Site) -> Result<()> {
+    validate_site(s)?;
     if s.id.is_empty() {
         s.id = db.query_row("SELECT hex(randomblob(12))", [], |r| r.get(0))?
     } else if !db.query_row(
@@ -260,4 +264,25 @@ pub fn manual(db: &mut Connection, s: &Site, headed: bool) -> Result<Value> {
     Ok(
         serde_json::json!({"siteId":s.id,"code":code,"status":if matches!(code.as_str(),"ALREADY_DONE"|"CHECKED_IN"|"CONFIRMED_DONE"){"success"}else{"failed"}}),
     )
+}
+
+pub fn prepare_trial(db: &Connection, input: &Value, ts: i64) -> Result<i64> {
+    let site: Site = serde_json::from_value(input.clone())?;
+    validate_site(&site)?;
+    if crate::manual::busy(db)? {
+        return Err("手动批次进行中".into());
+    }
+    let mut task = site.task();
+    let key: String = db.query_row("SELECT hex(randomblob(16))", [], |r| r.get(0))?;
+    task.source = "trial".into();
+    task.id = format!("preview-{key}");
+    engine::insert(db, &task, &dashboard::day(ts), ts, ts + 60, None, &key)
+}
+pub fn try_draft(db: &mut Connection, input: &Value) -> Result<Value> {
+    let id = prepare_trial(db, input, runner::now())?;
+    runner::run(db, id, false)?;
+    let raw:String=db.query_row("SELECT json_object('code',j.code,'writes',a.writes,'stage',d.stage,'evidence',d.evidence,'job',j.id)
+ FROM jobs j LEFT JOIN attempts a ON j.id=a.job AND j.generation=a.generation
+ LEFT JOIN attempt_details d ON d.job=a.job AND d.generation=a.generation WHERE j.id=?",[id],|r|r.get(0))?;
+    Ok(serde_json::from_str(&raw)?)
 }
