@@ -19,8 +19,11 @@ for (const file of [
   "scenario.mjs",
   "checkin.mjs",
   "worker.mjs",
+  "record.mjs",
+  "tests/lab.mjs",
 ])
   cpSync(join("v2", file), join(assets, file));
+cpSync("src/main/recording/convert.ts", join(assets, "convert.ts"));
 const playwright = realpathSync("node_modules/playwright");
 const core = dirname(
   createRequire(join(playwright, "index.js")).resolve(

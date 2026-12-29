@@ -35,6 +35,9 @@ pub fn revise(db: &Connection, task: &Task, now: i64, enabled: bool) -> Result<(
 // Enumerate local wall-clock triggers so the repeated DST hour has one logical key.
 // The caller must finish expansion for all versions before it settles any day.
 pub fn expand(db: &Connection, now: i64) -> Result<()> {
+    if paused(db)? {
+        return Ok(());
+    }
     let plans = db
         .prepare("SELECT id,spec,cursor FROM versions WHERE ends IS NULL")?
         .query_map([], |r| {
@@ -119,5 +122,37 @@ pub fn expand(db: &Connection, now: i64) -> Result<()> {
             cursor = until;
         }
     }
+    Ok(())
+}
+
+pub fn paused(db: &Connection) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM preferences WHERE name='paused_at')",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+// Only future, unclaimed work is removed. Keep the version and its cadence
+// so edits made while paused still apply after resume.
+pub fn set_paused(db: &mut Connection, ts: i64, value: bool) -> Result<()> {
+    let tx = db.transaction()?;
+    if paused(&tx)? == value {
+        return Ok(());
+    }
+    if value {
+        expand(&tx, ts)?;
+        tx.execute("INSERT INTO preferences VALUES('paused_at',?)", [ts])?;
+        tx.execute("DELETE FROM jobs WHERE due>? AND generation=0 AND state='pending' AND json_extract(spec,'$.source') NOT IN ('manual','trial')",[ts])?;
+        crate::engine::settle(&tx, &crate::dashboard::day(ts), ts)?;
+    } else {
+        tx.execute("DELETE FROM preferences WHERE name='paused_at'", [])?;
+        tx.execute(
+            "UPDATE versions SET cursor=max(starts,?) WHERE ends IS NULL",
+            [ts],
+        )?;
+        expand(&tx, ts)?;
+    }
+    tx.commit()?;
     Ok(())
 }

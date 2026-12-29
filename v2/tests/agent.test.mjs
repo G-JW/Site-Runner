@@ -29,6 +29,11 @@ test("CLI and MCP share disabled drafts; cannot execute or publish", (t) => {
     cron: "0 9 * * *",
   };
   const save = { name: "save_draft", arguments: draft };
+  const report = {
+    name: "trial_report",
+    arguments: { id: draft.id, request: draft.request },
+  };
+  assert.match(call("cli", save, report)[1].error, /authorization/);
   assert.match(call("cli", save)[0].error, /authorization/);
   const db = new DatabaseSync(join(root, "runner.sqlite"));
   db.exec(
@@ -51,6 +56,15 @@ test("CLI and MCP share disabled drafts; cannot execute or publish", (t) => {
     msg(4, { name: "publish" }),
     msg(5, { ...save, arguments: { ...draft, script: "anything" } }),
   );
+  const [summary] = call("mcp", msg(6, report));
+  assert.deepEqual(JSON.parse(summary.result.content[0].text), {
+    revision: 1,
+    stage: "disabled",
+    state: null,
+    result: null,
+    writes: null,
+    target: "loopback",
+  });
   assert.equal(init.result.serverInfo.name, "Site Runner Lab");
   assert.deepEqual(JSON.parse(replay.result.content[0].text), saved);
   for (const r of [conflict, denied, bad]) assert.equal(r.result.isError, true);

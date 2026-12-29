@@ -71,7 +71,7 @@ pub fn refresh(db: &Connection, s: &Site, ts: i64, daily: &Value) -> Result<()> 
         t.cron = expression
     }
     t.source = source.into();
-    t.catch_up = source == "daily";
+    t.catch_up = source == "daily" && daily["catchUp"] != false;
     planner::revise(db, &t, ts, enabled)
 }
 fn put(db: &Connection, s: &mut Site) -> Result<()> {
@@ -131,6 +131,18 @@ pub fn save(db: &mut Connection, v: &Value) -> Result<String> {
     Ok(s.id)
 }
 pub fn edit(db: &mut Connection, op: &str, v: &Value) -> Result<()> {
+    if op.starts_with("template_") {
+        return crate::templates::edit(db, op, v);
+    }
+    if op == "stop_batch" {
+        return crate::manual::cancel(db);
+    }
+    if op == "batch" {
+        return crate::manual::start(db, v);
+    }
+    if crate::manual::busy(db)? {
+        return Err("手动批次进行中，请先停止或等待完成".into());
+    }
     if op == "save" {
         save(db, v)?;
         return Ok(());

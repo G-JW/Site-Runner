@@ -45,13 +45,22 @@
       <div class="row">
         <input type="time" id="time" required /><button id="save">
           启用并保存</button
-        ><button id="pause">暂停</button>
+        ><button id="pause">关闭每日计划</button>
       </div>
+      <label
+        ><input
+          id="catchUp"
+          type="checkbox"
+          checked
+        />当天错过每日计划时补跑（跨业务日不补签）</label
+      >
       <p id="planStatus"></p>
+      <button id="suspend">暂停全部自动计划</button>
+      <p id="pauseInfo"></p>
       <hr />
       <div class="row">
         <h2>任务</h2>
-        <button id="new">新建任务</button
+        <button id="new">新建任务</button><button id="library">脚本模板</button
         ><button id="rules">规则导入导出</button>
       </div>
       <p>
@@ -61,7 +70,14 @@
           aria-label="搜索名称或分组"
         />
       </p>
+      <div class="row batches">
+        <select id="batchFolder" aria-label="批次分组"></select>
+        <button id="runVisible">运行筛选中的启用项</button
+        ><button id="runAll">运行全部启用项</button>
+      </div>
+      <div id="batchProgress" aria-live="polite"></div>
       <div class="row" id="moveBar" hidden>
+        <button id="runPicked">运行所选</button>
         <input
           id="destination"
           placeholder="目标分组，留空移至未分类"
@@ -132,6 +148,13 @@
         小时内提交禁用模拟草稿。试运行与启用分别需要在自动化页确认。
       </p>
       <div id="permissions"></div>
+      <p>
+        授权覆盖同一用户下该接口的所有客户端，也允许凭草稿和请求编号查询模拟试运行。请仅授权可信客户端。
+      </p>
+      <details>
+        <summary>最近 20 次接口权限检查</summary>
+        <div id="audit"></div>
+      </details>
       <hr />
       <h3>本地历史</h3>
       <p>
@@ -192,6 +215,52 @@
     <p id="importError" role="alert"></p>
     <button id="import">导入为副本</button
     ><button id="cancelImport">关闭</button>
+  </dialog>
+  <dialog id="templates">
+    <div class="row">
+      <h2>脚本模板</h2>
+      <button id="closeTemplates">关闭</button>
+    </div>
+    <p>仅编辑旧版模板。保存和导入都不会执行脚本。请勿填写账号或密码。</p>
+    <div class="row">
+      <button id="addTemplate">新建</button
+      ><button id="exportTemplates">导出所选</button
+      ><button id="importTemplates">导入预览</button
+      ><button id="restoreTemplates">恢复六个默认模板</button>
+    </div>
+    <p id="templateNotice" role="alert"></p>
+    <div id="templateList"></div>
+    <section id="templateFile" hidden>
+      <textarea
+        id="templateText"
+        rows="8"
+        placeholder="粘贴旧版模板 JSON"
+      ></textarea>
+      <p id="templatePreview"></p>
+      <button id="confirmTemplates" hidden>确认导入所选</button>
+    </section>
+  </dialog>
+  <dialog id="templateEditor">
+    <form id="templateForm">
+      <h2>编辑模板</h2>
+      <div id="translations"></div>
+      <textarea
+        id="source"
+        rows="13"
+        spellcheck="false"
+        aria-label="TypeScript"
+        placeholder="TypeScript · 留空表示仅访问"
+      ></textarea>
+      <p id="sourceNote"></p>
+      <button type="button" id="recordLab">录制 Edge 模拟页</button
+      ><button type="button" hidden id="useRecording">替换当前脚本</button>
+      <p id="recordStatus">
+        仅在模拟页操作，关闭录制浏览器结束。请勿输入个人信息。
+      </p>
+      <p id="templateError" role="alert"></p>
+      <button class="primary">保存模板</button
+      ><button type="button" id="discardTemplate">放弃</button>
+    </form>
   </dialog>
   <script src="app.js"></script>
 </html>

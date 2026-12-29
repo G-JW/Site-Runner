@@ -80,6 +80,7 @@ pub fn shadow(source: &Path, dir: &Path) -> Result<Value> {
         }
         report[table] = json!(count);
     }
+    report["channelReview"] = stage_channels(&shadow)?;
     check(&shadow)?;
     Ok(report)
 }
@@ -112,4 +113,82 @@ pub fn rollback(dir: &Path) -> Result<Value> {
     )?;
     check(&restored)?;
     Ok(json!({"paused":true,"unresolved":unresolved,"actionsRetained":true}))
+}
+
+// Refer to the preserved source instead of duplicating credentials.
+// Every destination stays disabled until the new format has been reviewed.
+fn stage_channels(db: &Connection) -> Result<Value> {
+    let tx = db.unchecked_transaction()?;
+    tx.execute_batch("CREATE TABLE channel_review(source TEXT PRIMARY KEY REFERENCES notification_channels(id),kind TEXT,policy TEXT,was_enabled INTEGER,enabled INTEGER DEFAULT 0,review TEXT)")?;
+    let mut ready = 0;
+    let mut manual = 0;
+    {
+        let mut stmt = tx.prepare(
+            "SELECT id,provider_type,event_policy,enabled,config_json FROM notification_channels",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let kind = row.get_ref(1)?.as_str()?;
+            let review = match legacy_settings(kind, row.get_ref(4)?.as_str()?) {
+                Some(_) => {
+                    ready += 1;
+                    "confirm_format"
+                }
+                None => {
+                    manual += 1;
+                    "manual"
+                }
+            };
+            tx.execute("INSERT INTO channel_review(source,kind,policy,was_enabled,review) VALUES(?,?,?,?,?)",rusqlite::params![row.get::<_,String>(0)?,kind,row.get::<_,String>(2)?,row.get::<_,bool>(3)?,review])?;
+        }
+    }
+    tx.commit()?;
+    Ok(json!({"confirmFormat":ready,"manual":manual,"enabled":0}))
+}
+fn legacy_settings(kind: &str, raw: &str) -> Option<crate::channels::Settings> {
+    let fields: Value = serde_json::from_str(raw).ok()?;
+    let mut c = crate::channels::Settings::default();
+    match kind {
+        "ntfy" => {
+            c.ntfy_url = fields["serverUrl"].as_str()?.to_string();
+            if c.ntfy_url.is_empty() {
+                return None;
+            }
+            c.topic = fields["topic"].as_str()?.to_string();
+            if let Some(token) = fields.get("token") {
+                c.token = token.as_str()?.to_string()
+            }
+            if fields
+                .as_object()?
+                .keys()
+                .any(|k| !matches!(k.as_str(), "serverUrl" | "topic" | "token"))
+            {
+                return None;
+            }
+        }
+        "webhook" => {
+            c.webhook = fields["url"].as_str()?.to_string();
+            if c.webhook.is_empty()
+                || fields
+                    .as_object()?
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "url" | "method" | "headers"))
+            {
+                return None;
+            }
+            if let Some(m) = fields.get("method") {
+                if !m.as_str()?.eq_ignore_ascii_case("post") {
+                    return None;
+                }
+            }
+            if let Some(h) = fields.get("headers") {
+                if !h.as_object()?.is_empty() {
+                    return None;
+                }
+            }
+        }
+        _ => return None,
+    }
+    crate::channels::validate_settings(&c).ok()?;
+    Some(c)
 }

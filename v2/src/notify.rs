@@ -80,6 +80,8 @@ pub struct Outgoing {
     pub tries: usize,
 }
 pub fn take(db: &mut Connection, now: i64) -> Result<Vec<Outgoing>> {
+    let tx = db.transaction()?;
+    let db = &tx;
     let mut work = vec![];
     db.execute_batch("UPDATE deliveries SET state='cancelled' WHERE state='pending' AND NOT EXISTS(SELECT 1 FROM channels c WHERE c.id=deliveries.channel AND c.enabled AND c.revision=deliveries.revision)")?;
     let queue=db.prepare("SELECT e.id,d.channel,e.kind,e.reason,e.snapshot,e.resolved,e.created,d.tries FROM deliveries d JOIN events e ON e.id=d.event WHERE d.state='pending' AND d.next_try<=? ORDER BY e.kind='daily',e.id,d.channel LIMIT 100")?.query_map([now],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,bool>(5)?,r.get::<_,i64>(6)?,r.get::<_,usize>(7)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -101,12 +103,17 @@ pub fn take(db: &mut Connection, now: i64) -> Result<Vec<Outgoing>> {
             continue;
         }
         if db.execute("UPDATE deliveries SET state='sending',tries=tries+1 WHERE event=? AND channel=? AND state='pending'",params![id,m.channel])?==0{continue}
+        db.execute(
+            "INSERT OR REPLACE INTO delivery_payload VALUES(?,?,?,?)",
+            params![id, m.channel, now, serde_json::to_string(&m)?],
+        )?;
         work.push(Outgoing {
             message: m,
             created,
             tries,
         });
     }
+    tx.commit()?;
     Ok(work)
 }
 pub fn record(

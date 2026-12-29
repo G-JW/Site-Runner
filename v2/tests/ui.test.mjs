@@ -1,3 +1,5 @@
+import { defaultScriptTemplates } from "../../src/shared/script-templates.ts";
+import { parseTemplateFile } from "../../src/main/template-files.ts";
 import { test } from "node:test";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
@@ -21,7 +23,7 @@ test("calendar navigation, drafts and responsive layout in Edge", async (t) => {
           : "text/html",
     });
   });
-  await page.addInitScript(() => {
+  await page.addInitScript((templates) => {
     localStorage.choice = "later";
     const days = {};
     for (let i = 1; i <= 29; i++) {
@@ -79,26 +81,30 @@ test("calendar navigation, drafts and responsive layout in Edge", async (t) => {
     };
     window.__TAURI__ = {
       core: {
-        invoke: async (op) =>
-          op === "status"
-            ? data
-            : op === "day_jobs"
-              ? data.jobs
-              : op === "records"
-                ? [
-                    {
-                      time: 100,
-                      name: "历史任务",
-                      code: "ALREADY_DONE",
-                      generation: 1,
-                      writes: 0,
-                    },
-                  ]
-                : false,
+        invoke: async (op, args) =>
+          op === "catalog"
+            ? (window.lastEdit = args)
+            : op === "templates"
+              ? templates
+              : op === "status"
+                ? data
+                : op === "day_jobs"
+                  ? data.jobs
+                  : op === "records"
+                    ? [
+                        {
+                          time: 100,
+                          name: "历史任务",
+                          code: "ALREADY_DONE",
+                          generation: 1,
+                          writes: 0,
+                        },
+                      ]
+                    : false,
       },
       event: { listen: async (_, callback) => (window.update = callback) },
     };
-  });
+  }, defaultScriptTemplates);
   await page.goto("https://fixture.invalid/index.html");
   await expect(page.locator("h1")).toHaveText("完成 2/3");
   if (process.env.PREVIEW) await page.screenshot({ path: process.env.PREVIEW });
@@ -121,8 +127,33 @@ test("calendar navigation, drafts and responsive layout in Edge", async (t) => {
     ).toBeTruthy();
   }
   await page.locator("[data-view=plans]").click();
+  await page.locator("#library").click();
+  await expect(page.locator("#templateList .line")).toHaveCount(6);
+  await page.getByLabel("导出 只打开网页").check();
+  await page.locator("#exportTemplates").click();
+  const raw = await page.locator("#templateText").inputValue();
+  expect(parseTemplateFile(JSON.parse(raw))).toHaveLength(1);
+  await page.locator("#importTemplates").click();
+  await page.locator("#templateText").fill(raw);
+  await expect(page.locator("#confirmTemplates")).toBeVisible();
+  await page.locator("#templateText").fill("{}");
+  await expect(page.locator("#confirmTemplates")).toBeHidden();
+  await page
+    .locator("#templateList")
+    .getByText("复制", { exact: true })
+    .nth(1)
+    .click();
+  await expect(page.locator("#source")).toHaveValue(
+    defaultScriptTemplates[1].script,
+  );
+  await page.locator("#discardTemplate").click();
+  await page.locator("#closeTemplates").click();
   await page.getByLabel("选择 示例").check();
   await expect(page.locator("#moveSites")).toHaveText("移动 1 项");
+  await page.locator("#runPicked").click();
+  await expect
+    .poll(() => page.evaluate(() => window.lastEdit))
+    .toEqual({ op: "batch", value: { ids: ["ready"] } });
   await page.locator("#query").fill("其他");
   await expect(page.locator("#moveBar")).toBeHidden();
   await page.locator("[data-view=settings]").click();
@@ -137,4 +168,12 @@ test("calendar navigation, drafts and responsive layout in Edge", async (t) => {
   await page.getByText("恢复未保存的草稿").click();
   await expect(page.locator("[name=name]")).toHaveValue("测试任务");
   expect(errors).toEqual([]);
+});
+
+test("template data matches public legacy definitions", async () => {
+  expect(
+    JSON.parse(
+      await readFile(new URL("../templates.json", import.meta.url), "utf8"),
+    ),
+  ).toEqual(defaultScriptTemplates);
 });

@@ -120,7 +120,15 @@ fn terminal(tx: &Transaction, id: i64, state: &str, code: &str, now: i64) -> Res
     }
     let scope = json!([t.activity, t.profile]).to_string();
     if state == "done" {
-        tx.execute("UPDATE events SET resolved=1 WHERE scope=? AND kind='alert' AND NOT EXISTS(SELECT 1 FROM jobs WHERE json_extract(spec,'$.activity')=? AND json_extract(spec,'$.profile')=? AND state IN ('unknown','failed'))",params![scope,t.activity,t.profile])?;
+        let task_scope = json!([t.activity, t.profile, t.id]).to_string();
+        // An old failed job remains in that day's denominator. Its presence must
+        // not suppress a fresh incident after a successful recovery.
+        tx.execute(
+            "UPDATE events SET resolved=1 WHERE kind='alert' AND resolved=0 AND
+          (scope=?1 OR (scope=?2 AND (reason!='SUBMISSION_UNKNOWN' OR day=?3))
+            OR (scope='device' AND reason IN ('OFFLINE','NETWORK_ERROR')))",
+            params![scope, task_scope, day],
+        )?;
     } else if state != "stopped" {
         let key = match code {
             "OFFLINE" | "NETWORK_ERROR" => "device".into(),
@@ -184,6 +192,15 @@ pub fn permit(db: &mut Connection, l: &Lease, now: i64) -> Result<bool> {
     Ok(true)
 }
 pub fn finish(db: &mut Connection, l: &Lease, now: i64, code: &str) -> Result<bool> {
+    finish_with_writes(db, l, now, code, None)
+}
+pub fn finish_with_writes(
+    db: &mut Connection,
+    l: &Lease,
+    now: i64,
+    code: &str,
+    writes: Option<i64>,
+) -> Result<bool> {
     let tx = db.transaction()?;
     if !tx.query_row("SELECT EXISTS(SELECT 1 FROM jobs WHERE id=? AND generation=? AND state='running' AND deadline>?)",params![l.id,l.generation,now],|r|r.get::<_,bool>(0))?{return Ok(false)}
     let intent = tx.query_row(
@@ -218,6 +235,10 @@ pub fn finish(db: &mut Connection, l: &Lease, now: i64, code: &str) -> Result<bo
     if state == "done" {
         tx.execute("INSERT INTO actions(key,job,generation,stamp,confirmed) VALUES(?,?,?,?,1) ON CONFLICT(key) DO UPDATE SET confirmed=1",params![l.key,l.id,l.generation,now])?;
     }
+    tx.execute(
+        "UPDATE attempts SET writes=? WHERE job=? AND generation=?",
+        params![writes, l.id, l.generation],
+    )?;
     terminal(&tx, l.id, state, reason, now)?;
     tx.commit()?;
     Ok(true)
@@ -227,6 +248,7 @@ pub fn retry(db: &mut Connection, id: i64, now: i64) -> Result<bool> {
 }
 pub fn recover(db: &mut Connection, now: i64) -> Result<()> {
     let tx = db.transaction()?;
+    crate::manual::cancel(&tx)?;
     let jobs=tx.prepare("SELECT id,EXISTS(SELECT 1 FROM actions WHERE job=jobs.id AND confirmed=0) FROM jobs WHERE state='running'")?.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,bool>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     for (id, intent) in jobs {
         if intent {
@@ -259,4 +281,25 @@ pub fn stop(db: &mut Connection, id: i64, now: i64) -> Result<bool> {
     terminal(&tx, id, "stopped", "CANCELLED", now)?;
     tx.commit()?;
     Ok(true)
+}
+
+// Expiration is local to this lease. Startup recovery also requeues outstanding
+// notification sends and must never run while those sends can still complete.
+pub fn expire(db: &mut Connection, l: &Lease, now: i64) -> Result<()> {
+    let tx = db.transaction()?;
+    let active:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM jobs WHERE id=? AND generation=? AND state='running' AND deadline<=?)",params![l.id,l.generation,now],|r|r.get(0))?;
+    if active {
+        let intent: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM actions WHERE key=? AND confirmed=0)",
+            [&l.key],
+            |r| r.get(0),
+        )?;
+        if intent {
+            terminal(&tx, l.id, "unknown", "SUBMISSION_UNKNOWN", now)?
+        } else {
+            terminal(&tx, l.id, "failed", "TIMEOUT", now)?
+        }
+    }
+    tx.commit()?;
+    Ok(())
 }

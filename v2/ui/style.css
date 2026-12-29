@@ -347,3 +347,33 @@ textarea {
 #moveBar {
   flex-wrap: wrap;
 }
+#templates,
+#templateEditor {
+  width: min(740px, 94%);
+}
+#templates .row {
+  flex-wrap: wrap;
+}
+#templateList {
+  max-height: 38vh;
+  overflow: auto;
+}
+#translations input {
+  width: 70%;
+  min-width: 0;
+}
+#source {
+  line-height: 1.55;
+}
+
+.batches {
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+#batchProgress:not(:empty) {
+  padding: 8px 0;
+}
+#recordStatus {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

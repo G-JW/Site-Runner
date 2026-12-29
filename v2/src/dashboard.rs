@@ -17,6 +17,9 @@ pub(crate) fn task(name: &str) -> Task {
     t
 }
 pub fn arrange(db: &mut Connection, ts: i64) -> Result<()> {
+    if planner::paused(db)? {
+        return Err("请先恢复自动计划".into());
+    }
     let due = ts + 5;
     let day = day(due);
     if summary(db, &day)?["total"] != 0 {
@@ -29,13 +32,19 @@ pub fn arrange(db: &mut Connection, ts: i64) -> Result<()> {
     tx.commit()?;
     Ok(())
 }
-pub fn configure(db: &mut Connection, hour: i64, minute: i64, enabled: bool) -> Result<()> {
+pub fn configure(
+    db: &mut Connection,
+    hour: i64,
+    minute: i64,
+    enabled: bool,
+    catch_up: bool,
+) -> Result<()> {
     if !(0..24).contains(&hour) || !(0..60).contains(&minute) {
         return Err("时间无效".into());
     }
     let ts = now();
     let tx = db.transaction()?;
-    let config = json!({"hour":hour,"minute":minute,"enabled":enabled});
+    let config = json!({"hour":hour,"minute":minute,"enabled":enabled,"catchUp":catch_up});
     for s in crate::catalog::list(&tx)? {
         crate::catalog::refresh(&tx, &s, ts, &config)?
     }
@@ -43,7 +52,7 @@ pub fn configure(db: &mut Connection, hour: i64, minute: i64, enabled: bool) -> 
     settle(&tx, &day(ts), ts)?;
     tx.execute(
         "INSERT OR REPLACE INTO preferences VALUES('daily',?)",
-        [json!({"hour":hour,"minute":minute,"enabled":enabled}).to_string()],
+        [config.to_string()],
     )?;
     tx.commit()?;
     Ok(())
@@ -95,6 +104,7 @@ pub fn snapshot(db: &Connection) -> Result<Value> {
     };
     let drafts=rows(db,"SELECT json_group_array(json_object('row',rowid,'name',id,'revision',revision,'stage',stage,'cron',json_extract(body,'$.cron'),'target',json_extract(body,'$.name'))) FROM drafts d WHERE revision=(SELECT max(revision) FROM drafts WHERE id=d.id) OR stage='active'")?;
 
+    let audit=rows(db,"SELECT json_group_array(json_object('at',at,'client',client,'op',operation,'allowed',allowed)) FROM (SELECT * FROM access_log ORDER BY rowid DESC LIMIT 20)")?;
     let permissions = rows(
         db,
         "SELECT json_group_object(client,expires) FROM permissions",
@@ -104,22 +114,26 @@ pub fn snapshot(db: &Connection) -> Result<Value> {
         "SELECT json_group_array(id) FROM channels WHERE enabled",
     )?;
     let mut notices = Vec::new();
-    let mut stmt=db.prepare("SELECT e.id,d.channel,e.kind,e.reason,e.snapshot,d.state,e.created,d.response,d.tries,d.next_try,d.uncertain,d.revision=1,e.resolved FROM deliveries d JOIN events e ON e.id=d.event ORDER BY e.id DESC LIMIT 100")?;
+    let mut stmt=db.prepare("SELECT e.id,d.channel,e.kind,e.reason,e.snapshot,d.state,e.created,d.response,d.tries,d.next_try,d.uncertain,d.revision=1,e.resolved,p.message,p.attempted FROM deliveries d JOIN events e ON e.id=d.event LEFT JOIN delivery_payload p ON p.event=d.event AND p.channel=d.channel ORDER BY e.id DESC,d.channel LIMIT 100")?;
     let mut data = stmt.query([])?;
     while let Some(r) = data.next()? {
-        let m = notify::message(
-            r.get(0)?,
-            r.get(1)?,
-            r.get(2)?,
-            r.get_ref(3)?.as_str()?,
-            &serde_json::from_str(r.get_ref(4)?.as_str()?)?,
-            r.get(12)?,
-            false,
-        )?;
-        notices.push(json!({"mock":r.get::<_,bool>(11)?,"message":m,"state":r.get::<_,String>(5)?,"at":r.get::<_,i64>(6)?,"response":r.get::<_,Option<i64>>(7)?,"tries":r.get::<_,i64>(8)?,"next":r.get::<_,i64>(9)?,"uncertain":r.get::<_,bool>(10)?}));
+        let m: Value = if let Some(payload) = r.get::<_, Option<String>>(13)? {
+            serde_json::from_str(&payload)?
+        } else {
+            serde_json::to_value(notify::message(
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get_ref(3)?.as_str()?,
+                &serde_json::from_str(r.get_ref(4)?.as_str()?)?,
+                r.get(12)?,
+                false,
+            )?)?
+        };
+        notices.push(json!({"attempted":r.get::<_,Option<i64>>(14)?,"mock":r.get::<_,bool>(11)?,"message":m,"state":r.get::<_,String>(5)?,"at":r.get::<_,i64>(6)?,"response":r.get::<_,Option<i64>>(7)?,"tries":r.get::<_,i64>(8)?,"next":r.get::<_,i64>(9)?,"uncertain":r.get::<_,bool>(10)?}));
     }
     Ok(
-        json!({"permissions":permissions,"incomplete":incomplete,"routes":routes,"sites":crate::catalog::list(db)?,"drafts":drafts,"today":day(now()),"days":days,"notices":notices,"daily":daily(db)?}),
+        json!({"manual":crate::manual::progress(db)?,"paused":planner::paused(db)?,"audit":audit,"permissions":permissions,"incomplete":incomplete,"routes":routes,"sites":crate::catalog::list(db)?,"drafts":drafts,"today":day(now()),"days":days,"notices":notices,"daily":daily(db)?}),
     )
 }
 pub fn repair(db: &mut Connection, id: i64) -> Result<()> {

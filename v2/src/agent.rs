@@ -22,6 +22,20 @@ pub fn call(db: &mut Connection, request: &Value) -> Result<Value> {
     let args = &request["arguments"];
     match request["name"].as_str() {
         Some("contract") => Ok(serde_json::from_str(include_str!("../contract.json"))?),
+        Some("trial_report") => {
+            let key = args["request"]
+                .as_str()
+                .filter(|s| identifier(s))
+                .ok_or("missing request")?;
+            let id = args["id"]
+                .as_str()
+                .filter(|s| identifier(s))
+                .ok_or("missing id")?;
+            let raw:String=db.query_row("SELECT json_object('revision',d.revision,'stage',d.stage,'result',j.code,'state',j.state,'writes',(SELECT sum(writes) FROM attempts WHERE job=j.id),'target','loopback')
+             FROM drafts d LEFT JOIN jobs j ON j.task='trial-'||d.rowid AND json_extract(j.spec,'$.source')='trial'
+             WHERE d.request=? AND d.id=? ORDER BY j.id DESC LIMIT 1",params![key,id],|r|r.get(0)).optional()?.ok_or("draft unavailable")?;
+            Ok(serde_json::from_str(&raw)?)
+        }
         Some("validate") | Some("save_draft") => {
             let d: Draft = serde_json::from_value(args.clone()).map_err(|_| "invalid fields")?;
             if !identifier(&d.id)
@@ -58,7 +72,7 @@ pub fn call(db: &mut Connection, request: &Value) -> Result<Value> {
                     |r| r.get(0),
                 )?;
                 if revision != d.expected {
-                    return Err("revision conflict".into());
+                    return Err(format!("revision conflict, current={revision}").into());
                 }
                 tx.execute(
                     "INSERT INTO drafts(id,revision,request,body) VALUES(?,?,?,?)",
@@ -83,7 +97,7 @@ pub fn dispatch(db: &mut Connection, req: &Value, mcp: bool) -> Option<Value> {
         Some("ping") => json!({}),
         Some("tools/list") => {
             let schema = json!({"type":"object","properties":{"version":{"const":"checkin/v2"},"id":{"type":"string"},"request":{"type":"string"},"name":{"enum":["done","ready","login"]},"expected":{"type":"integer","minimum":0},"cron":{"type":"string"}},"required":["version","id","request","name","expected","cron"],"additionalProperties":false});
-            json!({"tools":[{"name":"contract","description":"Read restricted actions","inputSchema":{"type":"object"}},{"name":"validate","description":"Validate local simulation only","inputSchema":schema},{"name":"save_draft","description":"Save a disabled local simulation draft","inputSchema":schema}]})
+            json!({"tools":[{"name":"contract","description":"Read restricted actions","inputSchema":{"type":"object"}},{"name":"trial_report","description":"Read the latest local trial by draft and request ID","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"request":{"type":"string"}},"required":["id","request"],"additionalProperties":false}},{"name":"validate","description":"Validate local simulation only","inputSchema":schema},{"name":"save_draft","description":"Save a disabled local simulation draft","inputSchema":schema}]})
         }
         Some("tools/call") => match call(db, &req["params"]) {
             Ok(v) => json!({"content":[{"type":"text","text":v.to_string()}]}),
@@ -106,6 +120,7 @@ pub fn review(db: &mut Connection, row: i64, step: &str) -> Result<()> {
     let mut t = engine::Task::demo(&d.name, &d.name);
     t.id = format!("draft-{}", d.id);
     t.cron = d.cron;
+    t.catch_up = false;
     t.source = "approved-mock".into();
     t.zone = iana_time_zone::get_timezone()?;
     t.site_zone = t.zone.clone();
@@ -184,10 +199,11 @@ pub fn serve(db: &mut Connection, req: &Value, mcp: bool) -> Option<Value> {
         Some("contract") => "contract",
         Some("validate") => "validate",
         Some("save_draft") => "save_draft",
+        Some("trial_report") => "trial_report",
         _ => "other",
     };
     let ts = crate::runner::now();
-    let allowed = op != "save_draft"
+    let allowed = !matches!(op, "save_draft" | "trial_report")
         || db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM permissions WHERE client=? AND expires>?)",

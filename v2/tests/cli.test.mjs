@@ -28,3 +28,41 @@ test("v2 CLI list, argument validation and manual deduplication", (t) => {
   assert.equal(run("--run-site", "login").status, 1);
   assert.deepEqual(JSON.parse(run("--summary").stdout).days, {});
 });
+test("external one-shot wake claims due jobs only and releases the lock", async (t) => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const root = mkdtempSync(join(tmpdir(), "wake-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const run = (...args) =>
+    spawnSync(
+      process.env.RUNNER_CTL || "target/debug/runnerctl",
+      ["--user-data", root, ...args],
+      { encoding: "utf8", timeout: 35000 },
+    );
+  assert.equal(run("--run-due", "--headed").status, 2);
+  assert.equal(JSON.parse(run("--run-due").stdout).attempted, 0);
+  const db = new DatabaseSync(join(root, "runner.sqlite"));
+  const task = {
+    id: "a",
+    profile: "A",
+    activity: "local",
+    adapter: "ready",
+    site_zone: "UTC",
+    zone: "UTC",
+    source: "demo",
+    group: "",
+    cron: "0 9 * * *",
+    catch_up: true,
+  };
+  for (const delta of [0, 3600])
+    db.prepare(
+      "INSERT INTO jobs(task,spec,day,due,cutoff,logical) VALUES('a',?,date('now'),unixepoch()+?,unixepoch()+7200,?)",
+    ).run(JSON.stringify(task), delta, String(delta));
+  db.close();
+  const first = run("--run-due");
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(JSON.parse(first.stdout).attempted, 1);
+  assert.equal(JSON.parse(run("--run-due").stdout).attempted, 0);
+  const summary = Object.values(JSON.parse(run("--summary").stdout).days)[0];
+  assert.equal(summary.done, 1);
+  assert.equal(summary.pending, 1);
+});

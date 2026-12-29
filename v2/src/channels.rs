@@ -66,7 +66,7 @@ fn validate(s: &str) -> Result<()> {
     }
     Ok(())
 }
-pub fn configure(db: &mut Connection, c: &Settings) -> Result<()> {
+pub(crate) fn validate_settings(c: &Settings) -> Result<()> {
     if !c.ntfy_url.is_empty() {
         validate(&c.ntfy_url)?;
         if c.ntfy_url.contains('?')
@@ -83,6 +83,13 @@ pub fn configure(db: &mut Connection, c: &Settings) -> Result<()> {
     if !c.webhook.is_empty() {
         validate(&c.webhook)?
     }
+    if c.token.chars().any(char::is_control) {
+        return Err("渠道认证字段无效".into());
+    }
+    Ok(())
+}
+pub fn configure(db: &mut Connection, c: &Settings) -> Result<()> {
+    validate_settings(c)?;
     let tx = db.transaction()?;
     tx.execute("UPDATE channels SET enabled=0", [])?;
     for (id, target, on) in [

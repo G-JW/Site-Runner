@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use site_runner_lab::{
     channels,
     dashboard::*,
-    engine, notify, planner,
+    engine, manual, notify, planner,
     runner::{now, Batch},
 };
 use std::{
@@ -35,12 +35,13 @@ enum Request {
     Resend(i64, String),
     TestChannel(String),
     Review(i64, String),
-    Daily(i64, i64, bool),
-    Pause,
+    Daily(i64, i64, bool, bool),
+    Pause(bool),
     Quit,
 }
 struct Core {
     tx: Sender<Request>,
+    recorder: site_runner_lab::runner::Recorder,
     batch: Mutex<Batch>,
     path: std::path::PathBuf,
     preview: Mutex<Option<site_runner_lab::history::Preview>>,
@@ -88,6 +89,30 @@ fn rendered(app: AppHandle, done: i64) {
     if s["days"][s["today"].as_str().unwrap_or("")]["done"] == done {
         app.state::<Core>().rendered.store(true, Ordering::SeqCst);
     }
+}
+#[tauri::command]
+async fn record_lab(app: AppHandle, cancel: bool) -> Result<String, String> {
+    if cancel {
+        app.state::<Core>().recorder.cancel();
+        return Ok(String::new());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Core>()
+            .recorder
+            .run()
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+fn templates(app: AppHandle) -> Result<Value, String> {
+    let db = Connection::open_with_flags(
+        &app.state::<Core>().path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|e| e.to_string())?;
+    site_runner_lab::templates::list(&db).map_err(|e| e.to_string())
 }
 #[tauri::command]
 fn day_jobs(app: AppHandle, date: String) -> Result<Value, String> {
@@ -154,6 +179,7 @@ fn action(
     id: Option<i64>,
     hour: Option<i64>,
     minute: Option<i64>,
+    catch_up: Option<bool>,
     enabled: Option<bool>,
 ) -> Result<(), String> {
     let req = match op.as_str() {
@@ -170,8 +196,10 @@ fn action(
             hour.ok_or("缺少小时")?,
             minute.ok_or("缺少分钟")?,
             enabled.ok_or("缺少选择")?,
+            catch_up.ok_or("缺少补跑选择")?,
         ),
-        "pause" => Request::Pause,
+        "pause" => Request::Pause(true),
+        "resume" => Request::Pause(false),
         _ => return Err("未知操作".into()),
     };
     app.state::<Core>()
@@ -228,7 +256,7 @@ fn cycle(h: &AppHandle, db: &mut Connection, req: Option<Request>) -> engine::Re
             let _ = reply.send(result);
         }
         Some(Request::Stop) => {
-            let ids=db.prepare("SELECT id FROM jobs WHERE day=? AND state='pending' AND due<=(SELECT min(due) FROM jobs WHERE state='pending')")?.query_map([day(now())],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let ids=db.prepare("SELECT id FROM jobs WHERE day=? AND state='pending' AND json_extract(spec,'$.source') NOT IN ('manual','trial') AND due<=(SELECT min(due) FROM jobs WHERE state='pending' AND json_extract(spec,'$.source') NOT IN ('manual','trial'))")?.query_map([day(now())],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
             for id in ids {
                 engine::stop(db, id, now())?;
             }
@@ -245,35 +273,17 @@ fn cycle(h: &AppHandle, db: &mut Connection, req: Option<Request>) -> engine::Re
             db.execute("UPDATE deliveries SET state='pending',next_try=0,tries=0 WHERE event=? AND channel=? AND state='failed' AND EXISTS(SELECT 1 FROM channels c WHERE c.id=deliveries.channel AND c.revision=deliveries.revision AND c.enabled)",rusqlite::params![id,channel])?;
         }
         Some(Request::Retry(id)) => repair(db, id)?,
-        Some(Request::Daily(hour, minute, on)) => configure(db, hour, minute, on)?,
-        Some(Request::Pause) => {
-            let d = daily(db)?;
-            configure(
-                db,
-                d["hour"].as_i64().unwrap_or(9),
-                d["minute"].as_i64().unwrap_or(0),
-                !d["enabled"].as_bool().unwrap_or(false),
-            )?
+        Some(Request::Daily(hour, minute, on, catch_up)) => {
+            configure(db, hour, minute, on, catch_up)?
         }
+        Some(Request::Pause(value)) => planner::set_paused(db, now(), value)?,
         _ => {}
     }
     planner::expand(db, now())?;
     if let Some(id) = due(db)? {
-        let login = db.query_row(
-            "SELECT (repaired AND code='LOGIN_REQUIRED') OR EXISTS(
-             SELECT 1 FROM preferences WHERE name='logged:'||json_extract(jobs.spec,'$.profile')
-           ) FROM jobs WHERE id=?",
-            [id],
-            |r| r.get(0),
-        )?;
-        h.state::<Core>()
-            .batch
-            .lock()
-            .unwrap()
-            .run(db, id, login, false)?;
-        if login {
-            db.execute("INSERT OR IGNORE INTO preferences SELECT 'logged:'||json_extract(spec,'$.profile'),'true' FROM jobs WHERE id=? AND state='done'",[id])?;
-        }
+        h.state::<Core>().batch.lock().unwrap().scheduled(db, id)?;
+    } else if manual::busy(db)? {
+        manual::run_next(db, &mut h.state::<Core>().batch.lock().unwrap())?;
     }
     if let Some(config) = &h.state::<Core>().settings {
         let mut queues = std::collections::BTreeMap::new();
@@ -317,10 +327,14 @@ fn cycle(h: &AppHandle, db: &mut Connection, req: Option<Request>) -> engine::Re
     } else if !h.state::<Core>().paused_channels {
         notify::drain(db, now(), |_| (200, None))?;
     }
-    if due(db)?.is_none() {
+    let queued = manual::busy(db)?;
+    if !queued && due(db)?.is_none() {
         *h.state::<Core>().batch.lock().unwrap() = Batch::default();
     }
     publish(h, db, None);
+    if queued {
+        return Ok(0);
+    }
     delay_with_channels(db, !h.state::<Core>().paused_channels)
 }
 fn cycles(h: &AppHandle) -> engine::Result<()> {
@@ -450,7 +464,8 @@ fn main() {
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
-            action, status, startup, quit, rendered, catalog, records, cleanup, day_jobs
+            action, status, startup, quit, rendered, catalog, records, cleanup, day_jobs,
+            templates, record_lab
         ])
         .setup(move |app| {
             let h = app.handle().clone();
@@ -493,6 +508,7 @@ fn main() {
                 tx,
                 status: Mutex::new(snapshot(&db)?),
                 rendered: AtomicBool::new(false),
+                recorder: Default::default(),
                 batch: Mutex::new(Batch::default()),
             });
             #[cfg(target_os = "macos")]
@@ -516,7 +532,8 @@ fn main() {
             }
             let menu = MenuBuilder::new(app)
                 .text("open", "打开验证窗口")
-                .text("pause", "暂停或恢复每日模拟计划")
+                .text("pause", "暂停全部自动计划（保留已到期任务）")
+                .text("resume", "恢复自动计划（跳过暂停期间）")
                 .text("quit", "退出验证程序")
                 .build()?;
             if !std::env::args().any(|s| s == "--no-tray") {
@@ -528,7 +545,10 @@ fn main() {
                             let _ = show(a);
                         }
                         "pause" => {
-                            let _ = a.state::<Core>().tx.send(Request::Pause);
+                            let _ = a.state::<Core>().tx.send(Request::Pause(true));
+                        }
+                        "resume" => {
+                            let _ = a.state::<Core>().tx.send(Request::Pause(false));
                         }
                         "quit" => quit(a.clone()),
                         _ => {}
@@ -575,6 +595,7 @@ fn main() {
                     };
                 }
                 *h.state::<Core>().batch.lock().unwrap() = Batch::default();
+                let _ = manual::cancel(&db);
                 drop(db);
                 drop(lock);
                 if smoke {
@@ -592,11 +613,12 @@ fn main() {
         RunEvent::ExitRequested {
             api, code: None, ..
         } => api.prevent_exit(),
-        #[cfg(target_os = "macos")]
         RunEvent::WindowEvent {
             event: tauri::WindowEvent::Destroyed,
             ..
         } => {
+            _a.state::<Core>().recorder.cancel();
+            #[cfg(target_os = "macos")]
             let _ = _a.set_dock_visibility(false);
         }
         #[cfg(target_os = "macos")]

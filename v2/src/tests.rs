@@ -373,7 +373,7 @@ fn catalog_daily_overrides_manual_and_restores_custom() {
     let mut input = serde_json::json!({"name":"签到","group":"工作","adapter":"ready","enabled":true,"cron":"","profile":"A"});
     let id = catalog::save(&mut db, &input).unwrap();
     assert_eq!(count(&db, "versions"), 0);
-    dashboard::configure(&mut db, 9, 0, true).unwrap();
+    dashboard::configure(&mut db, 9, 0, true, true).unwrap();
     assert_eq!(
         db.query_row(
             "SELECT count(*) FROM versions WHERE ends IS NULL",
@@ -386,7 +386,7 @@ fn catalog_daily_overrides_manual_and_restores_custom() {
     input["id"] = id.clone().into();
     input["cron"] = "0 12 * * *".into();
     catalog::save(&mut db, &input).unwrap();
-    dashboard::configure(&mut db, 9, 0, false).unwrap();
+    dashboard::configure(&mut db, 9, 0, false, true).unwrap();
     assert_eq!(
         db.query_row(
             "SELECT json_extract(spec,'$.cron') FROM versions WHERE ends IS NULL",
@@ -742,4 +742,146 @@ fn forced_exit_boundaries() {
         drop(db);
         fs::remove_dir_all(dir).unwrap();
     }
+}
+#[test]
+fn expiring_one_lease_does_not_restart_inflight_delivery_or_another_task() {
+    let mut db = setup();
+    crate::notify::enqueue_test(&db, "mobile", 10).unwrap();
+    let job = crate::notify::take(&mut db, 10).unwrap().pop().unwrap();
+    let id = add(&mut db, "ready", "A", 10);
+    let other = add(&mut db, "done", "B", 10);
+    let lease = claim(&mut db, id, 11).unwrap().unwrap();
+    let live = claim(&mut db, other, 21).unwrap().unwrap();
+    assert!(permit(&mut db, &lease, 12).unwrap());
+    assert!(!finish_with_writes(&mut db, &lease, 72, "CHECKED_IN", Some(1)).unwrap());
+    expire(&mut db, &lease, 72).unwrap();
+    assert_eq!(summary(&db, DAY).unwrap()["unknown"], 1);
+    assert!(finish_with_writes(&mut db, &live, 73, "ALREADY_DONE", Some(0)).unwrap());
+    assert!(crate::notify::take(&mut db, 74)
+        .unwrap()
+        .iter()
+        .all(|j| j.message.id != job.message.id));
+    crate::notify::record(&db, job, 75, 200, None).unwrap();
+    assert_eq!(
+        db.query_row("SELECT writes FROM attempts WHERE job=?", [other], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+#[test]
+fn bilingual_template_files_import_as_independent_copies() {
+    use crate::templates::{edit, list};
+    use serde_json::json;
+    let mut db = setup();
+    let defaults = list(&db).unwrap();
+    assert_eq!(defaults.as_array().unwrap().len(), 6);
+    let mut file = json!({"format":"site-runner-templates","version":1,"templates":defaults});
+    edit(&mut db, "template_import", &file).unwrap();
+    let rows = list(&db).unwrap();
+    assert_eq!(rows[6]["name"]["en"], "Open the webpage (2)");
+    assert_eq!(rows[6]["name"]["zh-CN"], "只打开网页 (2)");
+    assert_ne!(rows[6]["id"], defaults[0]["id"]);
+    file["templates"][5]["script"] = json!(42);
+    assert!(edit(&mut db, "template_import", &file).is_err());
+    assert_eq!(list(&db).unwrap(), rows);
+    edit(&mut db, "template_remove", &rows[0]).unwrap();
+    assert_eq!(list(&db).unwrap()[5], rows[6]);
+    edit(&mut db, "template_restore", &json!({})).unwrap();
+    assert_eq!(list(&db).unwrap(), defaults);
+}
+#[test]
+fn pause_preserves_due_work_and_skips_disabled_interval_even_after_edits() {
+    use crate::planner::*;
+    let mut db = setup();
+    let mut t = Task::demo("one", "A");
+    t.zone = "UTC".into();
+    t.cron = "0 * * * *".into();
+    revise(&db, &t, 1, true).unwrap();
+    set_paused(&mut db, 3600, true).unwrap();
+    assert_eq!(count(&db, "jobs"), 1);
+    init(&db).unwrap();
+    assert!(paused(&db).unwrap());
+    t.cron = "30 * * * *".into();
+    revise(&db, &t, 7200, true).unwrap();
+    expand(&db, 172800).unwrap();
+    assert_eq!(count(&db, "jobs"), 1);
+    set_paused(&mut db, 172800, false).unwrap();
+    set_paused(&mut db, 172801, false).unwrap();
+    let next: i64 = db
+        .query_row("SELECT min(due) FROM jobs WHERE due>3600", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(next, 172800 + 1800);
+}
+#[test]
+fn daily_catch_up_switch_changes_only_future_deadlines() {
+    use crate::{catalog, dashboard, planner};
+    let db = setup();
+    let s = catalog::list(&db).unwrap().remove(0);
+    for (ts, allow, offset) in [(1, true, 86400), (86401, false, 59)] {
+        catalog::refresh(
+            &db,
+            &s,
+            ts,
+            &serde_json::json!({"enabled":true,"hour":9,"minute":15,"catchUp":allow}),
+        )
+        .unwrap();
+        planner::expand(&db, ts).unwrap();
+        let window: i64 = db
+            .query_row(
+                "SELECT cutoff-due FROM jobs WHERE due>? ORDER BY due LIMIT 1",
+                [ts],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(window, offset);
+    }
+    let mut db = setup();
+    dashboard::configure(&mut db, 8, 30, true, false).unwrap();
+    assert_eq!(dashboard::daily(&db).unwrap()["catchUp"], false);
+}
+
+#[test]
+fn later_recovery_keeps_sent_text_and_allows_a_fresh_login_incident() {
+    let mut db = setup();
+    let a = add(&mut db, "one", "account", 10);
+    let b = add(&mut db, "two", "account", 50);
+    let c = add(&mut db, "three", "account", 90);
+    let l = claim(&mut db, a, 11).unwrap().unwrap();
+    finish(&mut db, &l, 12, "LOGIN_REQUIRED").unwrap();
+    crate::notify::drain(&mut db, 13, |_| (200, None)).unwrap();
+    let before = crate::dashboard::snapshot(&db).unwrap()["notices"].clone();
+    let l = claim(&mut db, b, 51).unwrap().unwrap();
+    finish(&mut db, &l, 52, "ALREADY_DONE").unwrap();
+    assert_eq!(before, crate::dashboard::snapshot(&db).unwrap()["notices"]);
+    let l = claim(&mut db, c, 91).unwrap().unwrap();
+    finish(&mut db, &l, 92, "LOGIN_REQUIRED").unwrap();
+    assert_eq!(count(&db, "deliveries"), 5);
+}
+#[test]
+fn manual_batch_stops_after_current_and_never_replays_queued_work() {
+    use crate::{catalog, manual};
+    use serde_json::json;
+    let mut db = setup();
+    let selection = json!({"ids":["login","ready","done"]});
+    manual::start(&mut db, &selection).unwrap();
+    let id = manual::next(&mut db, 10).unwrap().unwrap();
+    let l = claim(&mut db, id, 11).unwrap().unwrap();
+    assert!(catalog::edit(&mut db, "remove", &json!({"id":"ready"})).is_err());
+    finish(&mut db, &l, 12, "LOGIN_REQUIRED").unwrap();
+    let id = manual::next(&mut db, 13).unwrap().unwrap();
+    let l = claim(&mut db, id, 14).unwrap().unwrap();
+    manual::cancel(&db).unwrap();
+    finish(&mut db, &l, 15, "ALREADY_DONE").unwrap();
+    let summary = manual::progress(&db).unwrap();
+    assert_eq!(summary["attempted"], 2);
+    assert_eq!(summary["cancelled"], 1);
+    assert_eq!(summary["done"], 1);
+    assert_eq!(summary["failed"], json!(["login"]));
+    assert_eq!(count(&db, "events"), 0);
+    assert!(manual::start(&mut db, &json!({"ids":["ready","ready"]})).is_err());
+    assert_eq!(manual::progress(&db).unwrap(), summary);
+    manual::start(&mut db, &selection).unwrap();
+    recover(&mut db, 17).unwrap();
+    assert!(!manual::busy(&db).unwrap());
 }

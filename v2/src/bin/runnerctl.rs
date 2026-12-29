@@ -85,7 +85,7 @@ fn oneshot() -> engine::Result<i32> {
             }
             "--headless" | "--headed" if headed.is_none() => headed = Some(arg == "--headed"),
             "--list-sites" | "--list-folders" | "--run-all" | "--run-site" | "--run-folder"
-            | "--summary" | "--help"
+            | "--summary" | "--help" | "--run-due"
                 if cmd.is_empty() =>
             {
                 if arg == "--run-site" || arg == "--run-folder" {
@@ -101,11 +101,11 @@ fn oneshot() -> engine::Result<i32> {
             _ => return Ok(2),
         }
     }
-    if cmd.is_empty() {
+    if (cmd == "--run-due" && headed == Some(true)) || cmd.is_empty() {
         return Ok(2);
     }
     if cmd == "--help" {
-        println!("Site Runner Lab · local simulations only\n--list-sites | --list-folders | --run-all | --run-site ID | --run-folder NAME | --summary [--headless|--headed] [--user-data DIR]");
+        println!("Site Runner Lab · local simulations only\n--list-sites | --list-folders | --run-all | --run-site ID | --run-folder NAME | --summary | --run-due [--headless|--headed] [--user-data DIR]");
         return Ok(0);
     }
     let root = dir
@@ -132,6 +132,50 @@ fn oneshot() -> engine::Result<i32> {
         .map(|s| s.group.clone())
         .collect::<std::collections::BTreeSet<_>>();
     match cmd.as_str() {
+        "--run-due" => {
+            use site_runner_lab::{channels, notify, planner};
+            let (config, paused) = channels::startup(&mut db, &root)?;
+            let cutoff = runner::now();
+            planner::expand(&db, cutoff)?;
+            let mut batch = runner::Batch::default();
+            let mut attempted = 0;
+            let mut failed = 0;
+            loop {
+                if let Some(id) = dashboard::due(&db)? {
+                    let due: i64 =
+                        db.query_row("SELECT due FROM jobs WHERE id=?", [id], |r| r.get(0))?;
+                    if due > cutoff {
+                        break;
+                    }
+                    batch.scheduled(&mut db, id)?;
+                    let state: String =
+                        db.query_row("SELECT state FROM jobs WHERE id=?", [id], |r| r.get(0))?;
+                    if state == "pending" {
+                        return Err("档案占用，等待下一次唤醒".into());
+                    }
+                    attempted += 1;
+                    if state != "done" {
+                        failed += 1;
+                    }
+                } else {
+                    break;
+                }
+            }
+            drop(batch);
+            if !paused {
+                notify::drain(&mut db, runner::now(), |m| match &config {
+                    None => (200, None),
+                    Some(_) if m.channel == "desktop" => channels::desktop(m, || {}),
+                    Some(settings) => settings.mobile(m),
+                })?;
+            }
+            let next = dashboard::delay_with_channels(&db, !paused)?;
+            println!(
+                "{}",
+                json!({"attempted":attempted,"failed":failed,"notificationsPaused":paused,"nextCheckSeconds":next})
+            );
+            return Ok(if failed > 0 || paused { 1 } else { 0 });
+        }
         "--summary" => {
             let data = dashboard::snapshot(&db)?;
             println!("{}", json!({"days":data["days"]}));
