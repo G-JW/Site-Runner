@@ -56,3 +56,22 @@ test("read-only reconciliation rejects a spontaneous write from page script", as
   assert.equal(r.writes, 0);
   assert.equal(r.code, "SUBMISSION_UNKNOWN");
 });
+test("visit checks challenge without acquiring a write permit", async (t) => {
+  const browser = await chromium.launch({ channel: "msedge" });
+  t.after(() => browser.close());
+  for (const [name, detectChallenges, code] of [
+    ["ready", true, "VISITED"],
+    ["challenge", true, "CHALLENGE_REQUIRED"],
+    ["challenge", false, "VISITED"],
+  ]) {
+    const r = await scenario(
+      browser,
+      { name, day: "2026-12-30", visit: { stayMs: 0, detectChallenges } },
+      () => assert.fail(),
+    );
+    assert.deepEqual(
+      [r.version, r.code, r.writes, r.clicks, r.pages, r.opens],
+      ["visit", code, 0, 0, 0, 1],
+    );
+  }
+});

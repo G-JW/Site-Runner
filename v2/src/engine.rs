@@ -3,7 +3,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 #[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Visit {
+    pub stay_ms: u32,
+    pub detect_challenges: bool,
+}
+#[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Task {
+    #[serde(default)]
+    pub visit: Option<Visit>,
     pub id: String,
     pub activity: String,
     pub profile: String,
@@ -23,6 +31,7 @@ pub fn default_browser() -> String {
 impl Task {
     pub fn demo(name: &str, account: &str) -> Self {
         Self {
+            visit: None,
             id: name.into(),
             activity: "local".into(),
             profile: account.into(),
@@ -160,14 +169,21 @@ pub fn claim(db: &mut Connection, id: i64, now: i64) -> Result<Option<Lease>> {
     }
     if tx.query_row("SELECT EXISTS(SELECT 1 FROM jobs WHERE state='running' AND json_extract(spec,'$.profile')=?)",[&task.profile],|r|r.get::<_,bool>(0))?{return Ok(None)}
     let key = json!([task.activity, task.profile, business, "check"]).to_string();
-    let prior = tx
-        .query_row("SELECT confirmed FROM actions WHERE key=?", [&key], |r| {
+    let prior = if task.visit.is_some() {
+        None
+    } else {
+        tx.query_row("SELECT confirmed FROM actions WHERE key=?", [&key], |r| {
             r.get::<_, bool>(0)
         })
-        .optional()?;
+        .optional()?
+    };
     tx.execute(
         "UPDATE jobs SET state='running',generation=?,deadline=? WHERE id=?",
-        params![generation, now + 60, id],
+        params![
+            generation,
+            now + if task.visit.is_some() { 120 } else { 60 },
+            id
+        ],
     )?;
     tx.execute(
         "INSERT INTO attempts(job,generation,started,phase) VALUES(?,?,?,'prepare')",
@@ -185,7 +201,7 @@ pub fn claim(db: &mut Connection, id: i64, now: i64) -> Result<Option<Lease>> {
     }))
 }
 pub fn permit(db: &mut Connection, l: &Lease, now: i64) -> Result<bool> {
-    if date(now, &l.task.site_zone)? != l.business {
+    if l.task.visit.is_some() || date(now, &l.task.site_zone)? != l.business {
         return Ok(false);
     }
     let tx = db.transaction()?;
@@ -215,6 +231,10 @@ pub fn finish_with_writes(
         |r| r.get::<_, bool>(0),
     )?;
     let (state, reason) = match code {
+        "VISITED" if l.task.visit.is_some() && !intent => ("done", code),
+        "CHECKED_IN" | "ALREADY_DONE" | "CONFIRMED_DONE" if l.task.visit.is_some() => {
+            ("failed", "CONTRACT_INVALID")
+        }
         "CHECKED_IN" if intent => ("done", code),
         "ALREADY_DONE" if !intent => ("done", code),
         "CONFIRMED_DONE" if intent || l.prior.is_some() => ("done", code),
@@ -238,7 +258,7 @@ pub fn finish_with_writes(
         | "SITE_UNAVAILABLE" => ("failed", code),
         _ => ("failed", "CONTRACT_INVALID"),
     };
-    if state == "done" {
+    if state == "done" && l.task.visit.is_none() {
         tx.execute("INSERT INTO actions(key,job,generation,stamp,confirmed) VALUES(?,?,?,?,1) ON CONFLICT(key) DO UPDATE SET confirmed=1",params![l.key,l.id,l.generation,now])?;
     }
     tx.execute(

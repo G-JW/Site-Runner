@@ -3,7 +3,14 @@ import { once } from "node:events";
 import { checkin, validate } from "./checkin.mjs";
 export async function scenario(
   browser,
-  { name, day, login = false, readOnly = false, diagnostics = false },
+  {
+    name,
+    day,
+    login = false,
+    readOnly = false,
+    diagnostics = false,
+    visit = null,
+  },
   permit,
 ) {
   if (!/^\d{4}-\d\d-\d\d$/.test(day)) throw Error("day");
@@ -82,28 +89,65 @@ export async function scenario(
       }
     });
     const page = await context.newPage();
-    result = await checkin(
-      page,
-      {
-        url,
+    if (visit) {
+      const outcome = (code) => ({
+        version: "visit",
         day,
-        profile: "A",
-        entry: name === "visit" ? "write" : "readOnly",
-        button: "签到",
-        readOnly,
-      },
-      permit,
-      () => {
-        armed = true;
-      },
-    );
+        phase: "open",
+        code,
+        evidence: "page-state",
+        clicks: 0,
+      });
+      if (
+        !Number.isInteger(visit.stayMs) ||
+        visit.stayMs < 0 ||
+        visit.stayMs > 60000 ||
+        typeof visit.detectChallenges !== "boolean"
+      )
+        result = outcome("CONTRACT_INVALID");
+      else
+        try {
+          const response = await page.goto(url, { timeout: 10000 });
+          if (!response?.ok() || page.url() !== url)
+            result = outcome("SITE_UNAVAILABLE");
+          else {
+            await page
+              .locator("main[data-ready=yes]")
+              .waitFor({ timeout: 3000 });
+            if (visit.stayMs) await page.waitForTimeout(visit.stayMs);
+            result = outcome(
+              visit.detectChallenges &&
+                (await page.locator("main[data-challenge=yes]").count())
+                ? "CHALLENGE_REQUIRED"
+                : "VISITED",
+            );
+          }
+        } catch {
+          result = outcome("NETWORK_ERROR");
+        }
+    } else
+      result = await checkin(
+        page,
+        {
+          url,
+          day,
+          profile: "A",
+          entry: name === "visit" ? "write" : "readOnly",
+          button: "签到",
+          readOnly,
+        },
+        permit,
+        () => {
+          armed = true;
+        },
+      );
     // Only this synthetic fixture can produce an image. Never capture a
     // redirect target or any page from a persistent account context.
     if (
       diagnostics &&
       page.url() === url &&
-      !["CHECKED_IN", "CONFIRMED_DONE", "ALREADY_DONE"].includes(
-        validate(result),
+      !["VISITED", "CHECKED_IN", "CONFIRMED_DONE", "ALREADY_DONE"].includes(
+        visit ? result.code : validate(result),
       )
     ) {
       try {
@@ -120,7 +164,7 @@ export async function scenario(
     await page.close();
     return {
       ...result,
-      code: validate(result),
+      code: visit ? result.code : validate(result),
       writes,
       opens,
       pages: context.pages().length,

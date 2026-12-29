@@ -972,3 +972,15 @@ fn draft_preview_has_no_effect_on_saved_task_or_schedule() {
     assert_eq!(repeat.prior, Some(true));
     assert!(!permit(&mut db, &repeat, 21).unwrap());
 }
+#[test]
+fn visit_cannot_claim_a_checkin() {
+    let mut db = setup();
+    let mut input = serde_json::json!({"id":"","name":"visit","adapter":"ready","group":"","profile":"A","cron":"","enabled":false,"visit":{"stayMs":0,"detectChallenges":true}});
+    let id = crate::catalog::prepare_trial(&db, &input, 10).unwrap();
+    let l = claim(&mut db, id, 10).unwrap().unwrap();
+    assert!(!permit(&mut db, &l, 11).unwrap());
+    assert!(finish(&mut db, &l, 12, "VISITED").unwrap());
+    assert_eq!(count(&db, "actions"), 0);
+    input["visit"]["stayMs"] = 60001.into();
+    assert!(crate::catalog::prepare_trial(&db, &input, 13).is_err());
+}

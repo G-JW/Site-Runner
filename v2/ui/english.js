@@ -1,4 +1,16 @@
 window.englishLabels = {
+  任务类型: "Task type",
+  标准签到: "Standard check-in",
+  只访问: "Visit only",
+  "停留时间（毫秒）": "Stay duration (ms)",
+  检测验证页面: "Detect challenges",
+  页面访问成功: "Page visited",
+  打开代码编辑器: "Open code editor",
+  切换为纯文本: "Use plain text",
+  "格式化 TypeScript": "Format TypeScript",
+  "代码编辑器资源不可用，可继续使用纯文本。":
+    "Editor unavailable. Continue in plain text.",
+  "格式化失败，请检查语法。": "Formatting failed. Check the syntax.",
   检查安装状态: "Check installation",
   "下载托管 Chromium": "Download managed Chromium",
   确认下载到验证版专用缓存: "Confirm download to the lab cache",

@@ -10,6 +10,8 @@ use serde_json::Value;
 #[serde(deny_unknown_fields)]
 pub struct Site {
     #[serde(default)]
+    pub visit: Option<engine::Visit>,
+    #[serde(default)]
     pub id: String,
     pub name: String,
     pub group: String,
@@ -26,13 +28,17 @@ impl Site {
         t.id = self.id.clone();
         t.group = self.group.clone();
         t.profile = self.profile.clone();
+        t.visit = self.visit.clone();
+        if t.visit.is_some() {
+            t.activity = "visit".into()
+        }
         t.browser = self.browser.clone();
         t
     }
 }
 pub fn list(db: &Connection) -> Result<Vec<Site>> {
     let mut stmt = db.prepare(
-        "SELECT id,name,folder,adapter,profile,cron,enabled,coalesce((SELECT browser FROM browser_sources WHERE site=catalog.id),'msedge') FROM catalog ORDER BY rowid",
+        "SELECT id,name,folder,adapter,profile,cron,enabled,coalesce((SELECT browser FROM browser_sources WHERE site=catalog.id),'msedge'),(SELECT stay FROM visit_options WHERE site=catalog.id),(SELECT challenges FROM visit_options WHERE site=catalog.id) FROM catalog ORDER BY rowid",
     )?;
     let rows = stmt
         .query_map([], |r| {
@@ -45,6 +51,13 @@ pub fn list(db: &Connection) -> Result<Vec<Site>> {
                 cron: r.get(5)?,
                 enabled: r.get(6)?,
                 browser: r.get(7)?,
+                visit: match r.get::<_, Option<u32>>(8)? {
+                    Some(stay_ms) => Some(engine::Visit {
+                        stay_ms,
+                        detect_challenges: r.get(9)?,
+                    }),
+                    None => None,
+                },
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -79,7 +92,8 @@ pub fn refresh(db: &Connection, s: &Site, ts: i64, daily: &Value) -> Result<()> 
     planner::revise(db, &t, ts, enabled)
 }
 fn validate_site(s: &Site) -> Result<()> {
-    if !matches!(s.browser.as_str(), "msedge" | "chrome" | "chromium")
+    if s.visit.as_ref().is_some_and(|v| v.stay_ms > 60000)
+        || !matches!(s.browser.as_str(), "msedge" | "chrome" | "chromium")
         || s.name.trim().is_empty()
         || s.profile.trim().is_empty()
         || [&s.name, &s.group, &s.profile]
@@ -130,6 +144,14 @@ fn put(db: &Connection, s: &mut Site) -> Result<()> {
         "INSERT OR REPLACE INTO browser_sources VALUES(?,?)",
         params![s.id, s.browser],
     )?;
+    if let Some(v) = &s.visit {
+        db.execute(
+            "INSERT OR REPLACE INTO visit_options VALUES(?,?,?)",
+            params![s.id, v.stay_ms, v.detect_challenges],
+        )?;
+    } else {
+        db.execute("DELETE FROM visit_options WHERE site=?", [&s.id])?;
+    }
     Ok(())
 }
 pub fn save(db: &mut Connection, v: &Value) -> Result<String> {
@@ -262,7 +284,7 @@ pub fn manual(db: &mut Connection, s: &Site, headed: bool) -> Result<Value> {
     runner::run_mode(db, id, false, headed)?;
     let code: String = db.query_row("SELECT code FROM jobs WHERE id=?", [id], |r| r.get(0))?;
     Ok(
-        serde_json::json!({"siteId":s.id,"code":code,"status":if matches!(code.as_str(),"ALREADY_DONE"|"CHECKED_IN"|"CONFIRMED_DONE"){"success"}else{"failed"}}),
+        serde_json::json!({"siteId":s.id,"code":code,"status":if matches!(code.as_str(),"ALREADY_DONE"|"CHECKED_IN"|"CONFIRMED_DONE"|"VISITED"){"success"}else{"failed"}}),
     )
 }
 

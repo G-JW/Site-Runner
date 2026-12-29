@@ -12,7 +12,18 @@ test("calendar navigation, drafts and responsive layout in Edge", async (t) => {
   page.on("pageerror", (e) => errors.push(e.message));
   await page.route("**/*", async (route) => {
     const file = new URL(route.request().url()).pathname.slice(1);
-    if (!["app.js", "english.js", "style.css", "index.html"].includes(file))
+    if (
+      ![
+        "app.js",
+        "english.js",
+        "style.css",
+        "index.html",
+        "generated/editor.js",
+        "generated/editor.css",
+        "generated/worker.js",
+        "generated/syntax.js",
+      ].includes(file)
+    )
       return route.abort();
     await route.fulfill({
       body: await readFile(new URL("../ui/" + file, import.meta.url)),
@@ -148,6 +159,15 @@ test("calendar navigation, drafts and responsive layout in Edge", async (t) => {
   await expect(page.locator("#source")).toHaveValue(
     defaultScriptTemplates[1].script,
   );
+  await page
+    .locator("#source")
+    .fill("export default async function run(){return false}");
+  await page.locator("#codeMode").click();
+  await expect(page.locator("#codeBox .monaco-editor")).toBeVisible();
+  await page.locator("#formatCode").click();
+  await expect(page.locator("#source")).toHaveValue(/return false;/);
+  await page.locator("#codeMode").click();
+  await expect(page.locator("#source")).toBeVisible();
   await page.locator("#discardTemplate").click();
   await page.locator("#closeTemplates").click();
   await page.getByLabel("选择 示例").check();
@@ -163,12 +183,19 @@ test("calendar navigation, drafts and responsive layout in Edge", async (t) => {
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await page.locator("[data-view=plans]").click();
   await page.locator("#new").click();
+  await page.locator("#taskType").selectOption("visit");
+  await page.locator("#stayMs").fill("0");
+  await page.locator("#detectChallenges").uncheck();
   await page.locator("[name=name]").fill("测试任务");
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await page.locator("[data-view=plans]").click();
   await page.getByText("恢复未保存的草稿").click();
   await expect(page.locator("[name=name]")).toHaveValue("测试任务");
+  await expect(page.locator("#stayMs")).toHaveValue("0");
+  await expect(page.locator("#detectChallenges")).not.toBeChecked();
+  await page.locator("#taskType").selectOption("checkin");
+  await expect(page.locator("#stayMs")).toBeDisabled();
   await page.locator("[name=profile]").fill("A");
   await page.locator("#siteForm summary").click();
   await page.locator("#tryDraft").click();

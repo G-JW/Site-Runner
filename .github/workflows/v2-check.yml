@@ -33,6 +33,7 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: node v2/build-editor.mjs
       - if: runner.os != 'Windows'
         run: pnpm exec playwright install msedge
       - name: Test local Edge scenarios, CLI and migration
@@ -68,7 +69,7 @@ jobs:
           node --test --test-concurrency=1 v2/tests/cli.test.mjs v2/tests/migration.test.mjs v2/tests/portable.test.mjs
           cd "$RUNNER_TEMP"
           if [ "$RUNNER_OS" = Linux ]; then
-            xvfb-run -a dbus-run-session -- "$bin/site-runner-lab" --smoke --no-tray
+            xvfb-run -a dbus-run-session -- "$bin/site-runner-lab" --smoke --no-tray --editor
           else
-            "$bin/site-runner-lab$suffix" --smoke --no-tray
+            "$bin/site-runner-lab$suffix" --smoke --no-tray --editor
           fi

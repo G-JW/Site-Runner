@@ -217,6 +217,30 @@
       <h2>编辑模拟任务</h2>
       <input type="hidden" name="id" />
       <label>名称<input name="name" required maxlength="42" /></label>
+      <label
+        >任务类型<select id="taskType">
+          <option value="checkin">标准签到</option>
+          <option value="visit">只访问</option>
+        </select></label
+      >
+      <div id="visitOptions" hidden>
+        <label
+          >停留时间（毫秒）<input
+            id="stayMs"
+            type="number"
+            min="0"
+            max="60000"
+            required
+            value="5000"
+            disabled /></label
+        ><label
+          ><input
+            type="checkbox"
+            id="detectChallenges"
+            checked
+          />检测验证页面</label
+        >
+      </div>
       <label>场景<select name="adapter" id="adapter"></select></label>
       <label
         >浏览器<select name="browser">
@@ -296,6 +320,11 @@
     <form id="templateForm">
       <h2>编辑模板</h2>
       <div id="translations"></div>
+      <div class="row">
+        <button type="button" id="codeMode">打开代码编辑器</button
+        ><button type="button" id="formatCode" hidden>格式化 TypeScript</button>
+      </div>
+      <div id="codeBox" hidden></div>
       <textarea
         id="source"
         rows="13"

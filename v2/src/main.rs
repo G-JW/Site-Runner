@@ -24,6 +24,7 @@ use tauri_plugin_autostart::ManagerExt;
 
 enum Request {
     Schedule,
+    EditorProbe(bool),
     TryDraft(Value, Sender<Result<Value, String>>),
     Clean(
         site_runner_lab::history::Preview,
@@ -250,6 +251,9 @@ fn action(
     enabled: Option<bool>,
 ) -> Result<(), String> {
     let req = match op.as_str() {
+        "editor_probe" if std::env::args().any(|s| s == "--smoke") => {
+            Request::EditorProbe(enabled.unwrap_or(false))
+        }
         "permission" => {
             Request::Permission(client.ok_or("缺少客户端")?, enabled.ok_or("缺少选择")?)
         }
@@ -501,6 +505,16 @@ fn smoke_check(
             }
             for _ in 0..50 {
                 if h.state::<Core>().rendered.load(Ordering::SeqCst) {
+                    if std::env::args().any(|s| s == "--editor") {
+                        w.eval(include_str!("../editor-probe.js"))?;
+                        if !matches!(
+                            rx.recv_timeout(Duration::from_secs(20))?,
+                            Request::EditorProbe(true)
+                        ) {
+                            return Err("offline editor verification failed".into());
+                        }
+                        println!("offline editor: format and plain-text round trip passed");
+                    }
                     if std::env::args().any(|s| s == "--cycles") {
                         cycles(h)?;
                     }

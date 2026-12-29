@@ -26,6 +26,7 @@
 ```sh
 export CARGO_TARGET_DIR="$PWD/target"
 pnpm install --frozen-lockfile
+node v2/build-editor.mjs
 cargo build --locked --manifest-path v2/Cargo.toml
 cargo test --locked --manifest-path v2/Cargo.toml
 node --test --test-concurrency=1 v2/tests/*.test.mjs
@@ -71,3 +72,9 @@ save_draft 复用 validate 参数，默认拒绝。设置里可按 CLI 或 MCP �
 ## 旧版便携文件
 
 用 `runnerctl portable preview <文件...>` 检查站点规则、模板和完整配置，可各提供一份。输出仅含数量。用 `runnerctl portable stage <全新目录> <文件...>` 在内存中校验，写出停用的 legacy.sqlite 和重新生成的便携文件。另可显式使用 stage-settings 应用配置偏好，定时运行仍关闭。重名项自动编号，单文件不超过 10 MB，每类至多 500 项。仅供离线整理，验证版不会执行这些文件中的脚本。站点地址和手写脚本可能含有私密信息，分享前请逐项检查。
+
+模板页的「打开代码编辑器」按需加载本地 Monaco。提示类型取自旧版 ScriptCodeEditor，格式化由 Prettier 完成。源文件编译前请运行 `node v2/build-editor.mjs`。生成的前端资源不进 Git。Windows 和 Linux 使用 `node v2/package-lab.mjs` 组装验证目录，依赖系统 WebView 和图形会话。
+
+`runnerctl browsers` 只报告浏览器是否存在，`runnerctl install-chromium` 显式安装托管 Chromium 到验证版专用缓存。设置中也可在检查后确认下载。没有可用的指定浏览器时任务会失败，不会自动切换登录环境。
+
+在自动化编辑器中选择“只访问”可设置 0–60000 毫秒停留时间和验证页检测。此模式只打开模拟页面，不申请签到许可。关闭检测时，访问成功仅表示页面已就绪。

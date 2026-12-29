@@ -41,6 +41,7 @@ const names = {
 };
 const codes = {
   ALREADY_DONE: tr("今日已签到"),
+  VISITED: tr("页面访问成功"),
   CHECKED_IN: tr("签到成功"),
   CONFIRMED_DONE: tr("已核对完成"),
   SUBMISSION_UNKNOWN: tr("可能已提交"),
@@ -698,13 +699,29 @@ const scenarios = {
 };
 for (const [key, label] of Object.entries(scenarios))
   make(el("adapter"), "option", label).value = key;
+function toggleVisit() {
+  el("stayMs").disabled = el("visitOptions").hidden =
+    el("taskType").value !== "visit";
+}
+el("taskType").onchange = toggleVisit;
 function siteValue() {
   const value = Object.fromEntries(new FormData(form));
+  value.visit =
+    el("taskType").value === "visit"
+      ? {
+          stayMs: el("stayMs").valueAsNumber,
+          detectChallenges: el("detectChallenges").checked,
+        }
+      : null;
   value.enabled = form.elements.enabled.checked;
   if (el("policy").value !== "custom") value.cron = el("policy").value;
   return value;
 }
 function edit(s) {
+  el("taskType").value = s.visit ? "visit" : "checkin";
+  el("stayMs").value = s.visit?.stayMs ?? 5000;
+  el("detectChallenges").checked = s.visit?.detectChallenges ?? true;
+  toggleVisit();
   form.elements.browser.value = s.browser || "msedge";
   for (const [k, v] of Object.entries(s)) {
     if (k === "enabled") form.elements.enabled.checked = v;
@@ -926,6 +943,8 @@ function renderSites() {
       info,
       "small",
       (s.group || tr("未分类")) +
+        " · " +
+        (s.visit ? tr("只访问") : tr("标准签到")) +
         " · " +
         scenarios[s.adapter] +
         " · " +
@@ -1195,7 +1214,60 @@ function resetRecording() {
     "仅在模拟页操作，关闭录制浏览器结束。请勿输入个人信息。",
   );
 }
-el("templateEditor").onclose = resetRecording;
+let codeEditor, editorAssets;
+function disposeEditor() {
+  codeEditor?.dispose();
+  codeEditor = null;
+  el("codeBox").hidden = el("formatCode").hidden = true;
+  el("source").hidden = false;
+  el("codeMode").textContent = tr("打开代码编辑器");
+}
+el("templateEditor").onclose = () => {
+  resetRecording();
+  disposeEditor();
+};
+el("codeMode").onclick = async () => {
+  if (codeEditor) {
+    disposeEditor();
+    return;
+  }
+  const toggle = el("codeMode");
+  toggle.disabled = true;
+  try {
+    editorAssets ??= new Promise((resolve, reject) => {
+      const css = document.createElement("link");
+      css.rel = "stylesheet";
+      css.href = "generated/editor.css";
+      const script = document.createElement("script");
+      script.src = "generated/editor.js";
+      script.onload = resolve;
+      script.onerror = reject;
+      document.head.append(css, script);
+    });
+    await editorAssets;
+    if (!el("templateEditor").open) return;
+    el("codeBox").hidden = el("formatCode").hidden = false;
+    el("source").hidden = true;
+    codeEditor = window.labEditor(el("codeBox"), el("source"));
+    toggle.textContent = tr("切换为纯文本");
+  } catch {
+    disposeEditor();
+    editorAssets = null;
+    el("templateError").textContent = tr(
+      "代码编辑器资源不可用，可继续使用纯文本。",
+    );
+  } finally {
+    toggle.disabled = false;
+  }
+};
+el("formatCode").onclick = async () => {
+  el("templateError").textContent = "";
+  try {
+    await codeEditor.format();
+  } catch {
+    el("templateError").textContent = tr("格式化失败，请检查语法。");
+  }
+};
 el("recordLab").onclick = async () => {
   if (recording) {
     resetRecording();
@@ -1225,7 +1297,8 @@ el("recordLab").onclick = async () => {
 };
 el("useRecording").onclick = () => {
   if (!recorded || recording) return;
-  el("source").value = recorded;
+  if (codeEditor) codeEditor.replace(recorded);
+  else el("source").value = recorded;
   el("source").oninput();
   resetRecording();
 };

@@ -101,9 +101,10 @@ impl Batch {
         writeln!(
             input,
             "{}",
-            json!({"id":id,"diagnostics":true,"browser":l.task.browser,"headed":headed,"name":l.task.adapter,"day":l.business,"readOnly":l.prior.is_some(),"login":login})
+            json!({"id":id,"diagnostics":true,"visit":l.task.visit,"browser":l.task.browser,"headed":headed,"name":l.task.adapter,"day":l.business,"readOnly":l.prior.is_some(),"login":login})
         )?;
-        let deadline = Instant::now() + Duration::from_secs(35);
+        let deadline =
+            Instant::now() + Duration::from_secs(if l.task.visit.is_some() { 95 } else { 35 });
         let mut granted = false;
         while let Ok(line) = worker
             .rx
@@ -123,12 +124,24 @@ impl Batch {
             }
             let code = v["code"].as_str().unwrap_or("");
             let writes = v["writes"].as_i64().unwrap_or(-1);
-            let valid = v["version"] == "checkin/v2"
+            let valid = v["version"]
+                == (if l.task.visit.is_some() {
+                    "visit"
+                } else {
+                    "checkin/v2"
+                })
                 && v["day"] == l.business
                 && v["pages"] == 0
                 && writes >= 0
                 && writes <= i64::from(granted)
                 && match code {
+                    "VISITED" => {
+                        l.task.visit.is_some()
+                            && !granted
+                            && v["phase"] == "open"
+                            && v["evidence"] == "page-state"
+                            && v["opens"] == 1
+                    }
                     "CHECKED_IN" => {
                         granted
                             && writes == 1

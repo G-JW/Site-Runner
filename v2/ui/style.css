@@ -407,3 +407,14 @@ textarea {
     overflow-wrap: anywhere;
   }
 }
+
+#codeBox {
+  width: 100%;
+  height: clamp(240px, 38vh, 440px);
+  margin: 10px 0;
+  overflow: hidden;
+}
+#codeBox textarea {
+  padding: 0;
+  border: 0;
+}
