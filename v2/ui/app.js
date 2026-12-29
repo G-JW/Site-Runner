@@ -79,8 +79,11 @@ function draw() {
       grid,
       i,
       () => select(key),
-      (key > data.today ? "future" : style(s)) +
-        (selected === key ? " picked" : ""),
+      (key > data.today
+        ? "future"
+        : !s && data.incomplete?.includes(key)
+          ? "incomplete"
+          : style(s)) + (selected === key ? " picked" : ""),
     );
     b.dataset.date = key;
     b.setAttribute("aria-pressed", String(selected === key));
@@ -100,6 +103,7 @@ function draw() {
           "，待运行或运行中 " +
           s.pending
         : " 无计划");
+    if (!s && data.incomplete?.includes(key)) b.title = key + " 历史记录不全";
     b.setAttribute("aria-label", b.title);
     if (s)
       b.style.setProperty(
@@ -115,7 +119,15 @@ function draw() {
   const today = selected === data.today;
   make(p, "small", (today ? "今天 · " : "") + selected);
   if (!s) {
-    make(p, "h1", today ? "今天没有计划" : "这一天没有计划");
+    make(
+      p,
+      "h1",
+      data.incomplete?.includes(selected)
+        ? "历史记录不全"
+        : today
+          ? "今天没有计划"
+          : "这一天没有计划",
+    );
     if (today) button(p, "安排模拟任务", () => view("plans"), "primary");
     return;
   }
@@ -133,13 +145,23 @@ function draw() {
   const jobs = data.jobs.filter(
     (j) => j.day === selected && !["trial", "manual"].includes(j.source),
   );
+  if (today && s.pending) button(p, "停止当前组剩余任务", () => action("stop"));
+  const seen = new Set();
   for (const j of jobs.filter((j) =>
     ["unknown", "failed", "missed", "stopped"].includes(j.state),
   )) {
+    if (j.code === "LOGIN_REQUIRED" && seen.has(j.scope)) continue;
+    if (j.code === "LOGIN_REQUIRED") seen.add(j.scope);
+    const affected =
+      j.code === "LOGIN_REQUIRED"
+        ? jobs.filter((x) => x.code === j.code && x.scope === j.scope).length
+        : 1;
     const line = make(
       p,
       "div",
-      (names[j.name] || j.name) + " · " + (codes[j.code] || j.code),
+      (affected > 1 ? affected + " 项" : names[j.name] || j.name) +
+        " · " +
+        (codes[j.code] || j.code),
       "line row",
     );
     if (today && (j.code === "LOGIN_REQUIRED" || j.state === "unknown"))

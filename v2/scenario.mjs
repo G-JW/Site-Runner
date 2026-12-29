@@ -42,6 +42,7 @@ export async function scenario(
     res.end(`<main data-account="${name === "wrong" ? "B" : "A"}" data-day="${day}" data-challenge="${name === "challenge" ? "yes" : "no"}" data-status="${done || name === "conflict" ? "done" : "available"}"><p>昨天已签到</p>
  ${!logged ? "<form>请登录</form>" : done ? "<button disabled>已签到</button>" : name === "extra" ? "<button>补签</button>" : button + (name === "double" ? button : "")}</main>
  <script>
+ if(${name === "automatic"})fetch('/check',{method:'POST'}).catch(()=>{})
  const m=document.querySelector('main')
  setTimeout(()=>{m.dataset.auth='${logged ? "ok" : "login"}';m.dataset.ready='yes'},50)
  m.addEventListener('pointerover',()=>{if(${name === "late"}){m.dataset.status='done';m.querySelector('button').disabled=true}if(${name === "midnight"})m.dataset.day='next'})
@@ -53,12 +54,20 @@ export async function scenario(
   const url = "http://127.0.0.1:" + fixture.address().port + "/";
   const context = await browser.newContext({ serviceWorkers: "block" });
   try {
-    let forwarded = false;
+    let forwarded = false,
+      armed = false;
     await context.route("**/*", async (route) => {
       const req = route.request();
       if (!req.url().startsWith(url)) return route.abort();
-      if (req.method() === "GET") return route.continue();
-      if (req.method() !== "POST" || req.url() !== url + "check" || forwarded)
+      if (req.method() === "GET")
+        return req.url() === url ? route.continue() : route.abort();
+      if (
+        !armed ||
+        readOnly ||
+        req.method() !== "POST" ||
+        req.url() !== url + "check" ||
+        forwarded
+      )
         return route.abort();
       forwarded = true;
       try {
@@ -84,6 +93,9 @@ export async function scenario(
         readOnly,
       },
       permit,
+      () => {
+        armed = true;
+      },
     );
     await page.close();
     return {

@@ -25,6 +25,7 @@ export async function checkin(
   page,
   { url, day, profile, entry, button, readOnly = false },
   permit,
+  arm,
 ) {
   const until = Date.now() + 30000;
   let phase = "prepare",
@@ -44,19 +45,17 @@ export async function checkin(
   const trusted = () => new URL(page.url()).origin === origin;
   const timeout = () => Math.max(1, Math.min(5000, until - Date.now()));
   const observe = () =>
-    page
-      .locator("main")
-      .evaluate(
-        (m) => ({
-          day: m.dataset.day,
-          account: m.dataset.account,
-          auth: m.dataset.auth,
-          status: m.dataset.status,
-          challenge: m.dataset.challenge === "yes",
-        }),
-        undefined,
-        { timeout: timeout() },
-      );
+    page.locator("main").evaluate(
+      (m) => ({
+        day: m.dataset.day,
+        account: m.dataset.account,
+        auth: m.dataset.auth,
+        status: m.dataset.status,
+        challenge: m.dataset.challenge === "yes",
+      }),
+      undefined,
+      { timeout: timeout() },
+    );
   const identify = (s) =>
     s.challenge
       ? "CHALLENGE_REQUIRED"
@@ -136,6 +135,7 @@ export async function checkin(
       (await target.count()) !== 1
     )
       return result("SUBMISSION_UNKNOWN");
+    arm();
     clicks++;
     await target.click({ timeout: timeout() });
     phase = "verify";

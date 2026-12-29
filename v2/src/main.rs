@@ -24,6 +24,8 @@ use tauri_plugin_autostart::ManagerExt;
 
 enum Request {
     Schedule,
+    Wake,
+    Stop,
     Receipt(notify::Outgoing, u16, Option<i64>),
     Edit(String, Value, Sender<Result<(), String>>),
     Retry(i64),
@@ -98,6 +100,7 @@ fn action(
     enabled: Option<bool>,
 ) -> Result<(), String> {
     let req = match op.as_str() {
+        "stop" => Request::Stop,
         "schedule" => Request::Schedule,
         "trial" | "activate" | "disable" => Request::Review(id.ok_or("无效草稿")?, op),
         "resend" => Request::Resend(id.ok_or("无效消息")?),
@@ -153,6 +156,12 @@ fn cycle(h: &AppHandle, db: &mut Connection, req: Option<Request>) -> engine::Re
             let result = site_runner_lab::catalog::edit(db, &op, &value).map_err(|e| e.to_string());
             publish(h, db, None);
             let _ = reply.send(result);
+        }
+        Some(Request::Stop) => {
+            let ids=db.prepare("SELECT id FROM jobs WHERE day=? AND state='pending' AND due<=(SELECT min(due) FROM jobs WHERE state='pending')")?.query_map([day(now())],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            for id in ids {
+                engine::stop(db, id, now())?;
+            }
         }
         Some(Request::Schedule) => arrange(db, now())?,
         Some(Request::Review(row, step)) => site_runner_lab::agent::review(db, row, &step)?,
@@ -328,7 +337,9 @@ fn main() {
     let (tx, rx) = mpsc::channel();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|a, args, _| {
-            if !args.iter().any(|s| s == "--background") {
+            if args.iter().any(|s|s=="--wake"){
+              if let Some(core)=a.try_state::<Core>(){let _=core.tx.send(Request::Wake);}
+            }else if !args.iter().any(|s| s == "--background") {
                 let h = a.clone();
                 let _ = a.run_on_main_thread(move || {
                     if let Err(e) = show(&h) {
@@ -348,7 +359,7 @@ fn main() {
         .setup(move |app| {
             let h = app.handle().clone();
             #[cfg(target_os = "macos")]
-            if std::env::args().any(|s| s == "--background") {
+            if std::env::args().any(|s| s == "--background"||s=="--wake") {
                 h.set_dock_visibility(false)?;
             }
             if std::env::args().any(|s| s == "--reopen") {
@@ -426,7 +437,7 @@ fn main() {
                     eprintln!("托盘不可用 {e}")
                 }
             }
-            if !std::env::args().any(|s| s == "--background") {
+            if !std::env::args().any(|s| s == "--background"||s=="--wake") {
                 show(&h)?;
             }
             if smoke {

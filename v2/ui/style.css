@@ -311,3 +311,7 @@ textarea {
 .legend .ring:before {
   border: 1px dashed #b16d20;
 }
+#grid .incomplete {
+  border: 1px dashed #9c9ca8;
+  color: #787a8c;
+}

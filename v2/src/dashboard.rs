@@ -85,8 +85,13 @@ pub fn snapshot(db: &Connection) -> Result<Value> {
         let d = d?;
         days.insert(d.clone(), summary(db, &d)?);
     }
+    let incomplete = if db.table_exists(None, "run_records")? {
+        rows(db,"SELECT json_group_array(d) FROM (SELECT DISTINCT date(started_at,'localtime') d FROM run_records WHERE date(started_at,'localtime') IS NOT NULL ORDER BY d DESC LIMIT 366)")?
+    } else {
+        json!([])
+    };
     let drafts=rows(db,"SELECT json_group_array(json_object('row',rowid,'name',id,'revision',revision,'stage',stage,'cron',json_extract(body,'$.cron'),'target',json_extract(body,'$.name'))) FROM drafts d WHERE revision=(SELECT max(revision) FROM drafts WHERE id=d.id) OR stage='active'")?;
-    let jobs=rows(db,"SELECT json_group_array(json_object('id',id,'day',day,'name',task,'source',json_extract(spec,'$.source'),'state',state,'code',code,'count',generation,'due',due,'writes',(SELECT coalesce(sum(writes),0) FROM attempts WHERE job=j.id))) FROM (SELECT * FROM jobs ORDER BY due DESC,id DESC LIMIT 1000) j")?;
+    let jobs=rows(db,"SELECT json_group_array(json_object('id',id,'day',day,'name',task,'scope',json_array(json_extract(spec,'$.profile'),json_extract(spec,'$.activity')),'source',json_extract(spec,'$.source'),'state',state,'code',code,'count',generation,'due',due,'writes',(SELECT coalesce(sum(writes),0) FROM attempts WHERE job=j.id))) FROM (SELECT * FROM jobs ORDER BY due DESC,id DESC LIMIT 1000) j")?;
     let attempts=rows(db,"SELECT json_group_array(json_object('id',job,'time',started,'phase',phase,'code',code,'writes',writes)) FROM (SELECT * FROM attempts ORDER BY started DESC LIMIT 500)")?;
     let routes = rows(
         db,
@@ -108,13 +113,18 @@ pub fn snapshot(db: &Connection) -> Result<Value> {
         notices.push(json!({"message":m,"state":r.get::<_,String>(5)?,"at":r.get::<_,i64>(6)?,"response":r.get::<_,Option<i64>>(7)?,"tries":r.get::<_,i64>(8)?,"next":r.get::<_,i64>(9)?,"uncertain":r.get::<_,bool>(10)?}));
     }
     Ok(
-        json!({"routes":routes,"sites":crate::catalog::list(db)?,"drafts":drafts,"today":day(now()),"days":days,"jobs":jobs,"notices":notices,"attempts":attempts,"daily":daily(db)?}),
+        json!({"incomplete":incomplete,"routes":routes,"sites":crate::catalog::list(db)?,"drafts":drafts,"today":day(now()),"days":days,"jobs":jobs,"notices":notices,"attempts":attempts,"daily":daily(db)?}),
     )
 }
 pub fn repair(db: &mut Connection, id: i64) -> Result<()> {
     let today = day(now());
     let allowed:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM jobs WHERE id=? AND day=? AND (code='LOGIN_REQUIRED' OR state='unknown'))",params![id,today],|r|r.get(0))?;
-    if !allowed || !retry(db, id, now())? {
+    if !allowed {
+        return Err("只能复查当天的异常".into());
+    }
+    let changed=db.execute("UPDATE jobs SET state='pending',repaired=1 WHERE day=?1 AND cutoff>=?2 AND json_extract(spec,'$.source') NOT IN ('trial','manual') AND ((id=?3 AND state='unknown') OR (code='LOGIN_REQUIRED' AND state='failed' AND EXISTS(
+    SELECT 1 FROM jobs src WHERE src.id=?3 AND src.code='LOGIN_REQUIRED' AND json_extract(src.spec,'$.profile')=json_extract(jobs.spec,'$.profile') AND json_extract(src.spec,'$.activity')=json_extract(jobs.spec,'$.activity'))))",params![today,now(),id])?;
+    if changed == 0 {
         return Err("当前无法复查".into());
     }
     Ok(())

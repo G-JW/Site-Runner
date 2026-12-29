@@ -42,3 +42,17 @@ test("no evidence", () => {
   for (const value of [false, null, {}, "success"])
     assert.equal(validate(value), "CONTRACT_INVALID");
 });
+
+test("read-only reconciliation rejects a spontaneous write from page script", async (t) => {
+  const browser = await chromium.launch({ channel: "msedge" });
+  t.after(() => browser.close());
+  const r = await scenario(
+    browser,
+    { name: "automatic", day: "2026-12-29", readOnly: true },
+    () => {
+      throw Error("never permit");
+    },
+  );
+  assert.equal(r.writes, 0);
+  assert.equal(r.code, "SUBMISSION_UNKNOWN");
+});

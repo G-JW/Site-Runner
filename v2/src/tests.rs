@@ -424,3 +424,40 @@ fn channel_config_never_backfills_or_leaks() {
     let body = crate::dashboard::snapshot(&db).unwrap().to_string();
     assert!(!body.contains("SENSITIVE") && !body.contains("example.invalid"));
 }
+#[test]
+fn same_profile_login_repair_is_linked_and_grouped() {
+    let mut db = setup();
+    let now = crate::runner::now();
+    let today = crate::dashboard::day(now);
+    let mut ids = vec![];
+    for i in 0..4 {
+        let id = schedule(
+            &db,
+            &Task::demo(&i.to_string(), "same"),
+            &today,
+            now,
+            now + 300,
+        )
+        .unwrap();
+        ids.push(id);
+        let l = claim(&mut db, id, now).unwrap().unwrap();
+        finish(&mut db, &l, now, "LOGIN_REQUIRED").unwrap();
+    }
+    assert_eq!(count(&db, "deliveries"), 3);
+    crate::dashboard::repair(&mut db, ids[0]).unwrap();
+    assert_eq!(summary(&db, &today).unwrap()["pending"], 4);
+}
+#[test]
+fn deleting_only_future_jobs_settles_day() {
+    let mut db = setup();
+    let now = crate::runner::now();
+    let today = crate::dashboard::day(now);
+    let a = schedule(&db, &Task::demo("one", "A"), &today, now, now + 30).unwrap();
+    let b = schedule(&db, &Task::demo("two", "B"), &today, now + 10, now + 300).unwrap();
+    let l = claim(&mut db, a, now).unwrap().unwrap();
+    finish(&mut db, &l, now, "ALREADY_DONE").unwrap();
+    assert_eq!(count(&db, "events"), 0);
+    stop(&mut db, b, now).unwrap();
+    assert_eq!(count(&db, "events"), 1);
+    assert_eq!(count(&db, "attempts"), 1);
+}

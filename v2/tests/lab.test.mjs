@@ -44,8 +44,9 @@ for (const point of ["intent", "submitted"])
       mock.url,
       point,
     ];
-    const [, signal] = await once(spawn(process.execPath, args), "exit");
-    assert.equal(signal, "SIGKILL");
+    const [code, signal] = await once(spawn(process.execPath, args), "exit");
+    if (process.platform === "win32") assert.notEqual(code, 0);
+    else assert.equal(signal, "SIGKILL");
     const db = new DatabaseSync(file);
     assert.equal(
       db.prepare("SELECT phase FROM journal ORDER BY rowid DESC LIMIT 1").get()
