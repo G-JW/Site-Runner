@@ -71,7 +71,7 @@ pub(crate) fn insert(
     )?)
 }
 pub fn summary(db: &Connection, day: &str) -> Result<Value> {
-    let text:String=db.query_row("SELECT json_object('day',?1,'total',count(*),'done',count(*) FILTER(WHERE state='done'),'failed',count(*) FILTER(WHERE state='failed'),'unknown',count(*) FILTER(WHERE state='unknown'),'missed',count(*) FILTER(WHERE state IN ('missed','stopped')),'pending',count(*) FILTER(WHERE state IN ('pending','running')),'recovered',count(*) FILTER(WHERE state='done' AND repaired=1),'already',count(*) FILTER(WHERE code='ALREADY_DONE'),'next',min(due) FILTER(WHERE state='pending')) FROM jobs WHERE day=?1",[day],|r|r.get(0))?;
+    let text:String=db.query_row("SELECT json_object('day',?1,'total',count(*),'done',count(*) FILTER(WHERE state='done'),'failed',count(*) FILTER(WHERE state='failed'),'unknown',count(*) FILTER(WHERE state='unknown'),'missed',count(*) FILTER(WHERE state IN ('missed','stopped')),'pending',count(*) FILTER(WHERE state IN ('pending','running')),'recovered',count(*) FILTER(WHERE state='done' AND repaired=1),'already',count(*) FILTER(WHERE code='ALREADY_DONE'),'next',min(due) FILTER(WHERE state='pending')) FROM jobs WHERE day=?1 AND json_extract(spec,'$.source') NOT IN ('trial','manual')",[day],|r|r.get(0))?;
     Ok(serde_json::from_str(&text)?)
 }
 fn event(
@@ -115,6 +115,9 @@ fn terminal(tx: &Transaction, id: i64, state: &str, code: &str, now: i64) -> Res
         "UPDATE attempts SET phase='final',ended=?,code=? WHERE job=? AND generation=?",
         params![now, code, id, generation],
     )?;
+    if matches!(t.source.as_str(), "trial" | "manual") {
+        return Ok(());
+    }
     let scope = json!([t.activity, t.profile]).to_string();
     if state == "done" {
         tx.execute("UPDATE events SET resolved=1 WHERE scope=? AND kind='alert' AND NOT EXISTS(SELECT 1 FROM jobs WHERE json_extract(spec,'$.activity')=? AND json_extract(spec,'$.profile')=? AND state IN ('unknown','failed'))",params![scope,t.activity,t.profile])?;
@@ -236,6 +239,7 @@ pub fn recover(db: &mut Connection, now: i64) -> Result<()> {
             tx.execute("UPDATE jobs SET state='pending' WHERE id=?", [id])?;
         }
     }
+    tx.execute("UPDATE jobs SET state='stopped',code='CANCELLED' WHERE state='pending' AND json_extract(spec,'$.source') IN ('trial','manual')",[])?;
     tx.execute(
         "UPDATE deliveries SET state='pending',uncertain=1 WHERE state='sending'",
         [],

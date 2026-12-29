@@ -27,3 +27,9 @@ CREATE TABLE IF NOT EXISTS deliveries(
  PRIMARY KEY(event,channel));
 CREATE TABLE IF NOT EXISTS preferences(name TEXT PRIMARY KEY,value TEXT);
 CREATE TABLE IF NOT EXISTS drafts(id TEXT,revision INTEGER,request TEXT UNIQUE,body TEXT,stage TEXT DEFAULT 'disabled',PRIMARY KEY(id,revision));
+CREATE TABLE IF NOT EXISTS catalog(id TEXT PRIMARY KEY,name TEXT NOT NULL,folder TEXT NOT NULL,adapter TEXT NOT NULL,profile TEXT NOT NULL,cron TEXT NOT NULL,enabled INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS group_schedule(folder TEXT PRIMARY KEY,cron TEXT NOT NULL);
+INSERT OR IGNORE INTO catalog VALUES
+ ('done','已签示例','示例','done','done','',1),
+ ('ready','可签示例','示例','ready','ready','',1),
+ ('login','登录示例','示例','login','login','',1);

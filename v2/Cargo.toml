@@ -21,3 +21,21 @@ serde={version="1",features=["derive"]}
 ureq={version="3",features=["json"]}
 fs2="0.4"
 iana-time-zone="0.1"
+dirs="6"
+sha2="0.11"
+url="2"
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+strip = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+mac-notification-sys="0.6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+notify-rust="4"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+tauri-winrt-notification="0.8"

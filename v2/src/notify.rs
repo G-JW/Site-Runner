@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::time::Duration;
 
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, Clone)]
 pub struct Message {
     pub id: i64,
     pub day: String,
@@ -64,11 +64,13 @@ pub fn message(
     })
 }
 
-pub fn drain(
-    db: &mut Connection,
-    now: i64,
-    mut send: impl FnMut(&Message) -> (u16, Option<i64>),
-) -> Result<()> {
+pub struct Outgoing {
+    pub message: Message,
+    pub created: i64,
+    pub tries: usize,
+}
+pub fn take(db: &mut Connection, now: i64) -> Result<Vec<Outgoing>> {
+    let mut work = vec![];
     db.execute_batch("UPDATE deliveries SET state='cancelled' WHERE state='pending' AND NOT EXISTS(SELECT 1 FROM channels c WHERE c.id=deliveries.channel AND c.enabled AND c.revision=deliveries.revision)")?;
     let queue=db.prepare("SELECT e.id,d.channel,e.kind,e.reason,e.snapshot,e.resolved,e.created,d.tries FROM deliveries d JOIN events e ON e.id=d.event WHERE d.state='pending' AND d.next_try<=? ORDER BY e.kind='daily',e.id,d.channel LIMIT 100")?.query_map([now],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,bool>(5)?,r.get::<_,i64>(6)?,r.get::<_,usize>(7)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     for (id, channel, kind, code, snapshot, resolved, created, tries) in queue {
@@ -89,16 +91,46 @@ pub fn drain(
             continue;
         }
         if db.execute("UPDATE deliveries SET state='sending',tries=tries+1 WHERE event=? AND channel=? AND state='pending'",params![id,m.channel])?==0{continue}
-        let (status, retry) = send(&m);
-        let delay = retry
-            .unwrap_or([30, 120, 600, 3600, 21600][tries.min(4)])
-            .clamp(1, 86400);
-        let state = match status {
-            200..=299 => "accepted",
-            0 | 408 | 429 | 500..=599 if now + delay < created + 86400 => "pending",
-            _ => "failed",
-        };
-        db.execute("UPDATE deliveries SET state=?,response=?,next_try=?,uncertain=max(uncertain,?) WHERE event=? AND channel=?",params![state,status,now+delay,status==0,id,m.channel])?;
+        work.push(Outgoing {
+            message: m,
+            created,
+            tries,
+        });
+    }
+    Ok(work)
+}
+pub fn record(
+    db: &Connection,
+    job: Outgoing,
+    now: i64,
+    status: u16,
+    retry: Option<i64>,
+) -> Result<()> {
+    let Outgoing {
+        message: m,
+        created,
+        tries,
+    } = job;
+    let id = m.id;
+    let delay = retry
+        .unwrap_or([30, 120, 600, 3600, 21600][tries.min(4)])
+        .clamp(1, 86400);
+    let state = match status {
+        200..=299 => "accepted",
+        0 | 408 | 429 | 500..=599 if now + delay < created + 86400 => "pending",
+        _ => "failed",
+    };
+    db.execute("UPDATE deliveries SET state=?,response=?,next_try=?,uncertain=max(uncertain,?) WHERE event=? AND channel=?",params![state,status,now+delay,status==0,id,m.channel])?;
+    Ok(())
+}
+pub fn drain(
+    db: &mut Connection,
+    now: i64,
+    mut send: impl FnMut(&Message) -> (u16, Option<i64>),
+) -> Result<()> {
+    for job in take(db, now)? {
+        let (status, retry) = send(&job.message);
+        record(db, job, now, status, retry)?;
     }
     Ok(())
 }

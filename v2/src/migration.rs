@@ -1,0 +1,115 @@
+//! Offline rehearsals only. No live file is replaced or profile opened.
+use crate::engine::{init, Result};
+use rusqlite::{Connection, OpenFlags};
+use serde_json::{json, Value};
+use std::{fs, path::Path};
+
+fn check(db: &Connection) -> Result<()> {
+    if db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? != "ok"
+        || db.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+            r.get::<_, i64>(0)
+        })? != 0
+    {
+        return Err("数据库校验失败".into());
+    }
+    Ok(())
+}
+fn copy(db: &Connection, target: &Path) -> Result<Connection> {
+    if target.try_exists()? {
+        return Err("拒绝覆盖已有文件".into());
+    }
+    db.execute("VACUUM INTO ?", [target.to_str().ok_or("路径无效")?])?;
+    let file = Connection::open(target)?;
+    check(&file)?;
+    Ok(file)
+}
+fn read(file: &Path) -> Result<Connection> {
+    if !file.symlink_metadata()?.is_file() {
+        return Err("只支持普通文件".into());
+    }
+    Ok(Connection::open_with_flags(
+        file,
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?)
+}
+pub fn shadow(source: &Path, dir: &Path) -> Result<Value> {
+    let original = read(source)?;
+    if original.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? != 6 {
+        return Err("仅支持 0.4.4 的 v6 结构".into());
+    }
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)?;
+    let size = original.query_row(
+        "SELECT page_count * page_size FROM pragma_page_count,pragma_page_size",
+        [],
+        |r| r.get::<_, u64>(0),
+    )?;
+    if fs2::available_space(dir)? < size.saturating_mul(5) + 16777216 {
+        return Err("磁盘空间不足".into());
+    }
+    let backup = copy(&original, &dir.join("before.sqlite"))?;
+    let shadow = copy(&backup, &dir.join("runner.sqlite"))?;
+    init(&shadow)?;
+    shadow.execute_batch("CREATE VIEW legacy_plan AS SELECT s.id,
+ CASE WHEN s.enabled=0 THEN 'disabled'
+ WHEN coalesce((SELECT value FROM settings WHERE key='dailyRunEnabled'),'true')!='false' THEN 'daily'
+ WHEN s.schedule_enabled THEN 'site'
+ WHEN coalesce(s.schedule_mode,'inherit')!='manual' AND f.schedule_enabled THEN 'group'
+ ELSE 'manual' END effective FROM sites s LEFT JOIN site_folders f ON s.folder_id=f.id;
+ INSERT INTO preferences VALUES('migration','paused');")?;
+    let mut report = json!({"paused":true});
+    for table in [
+        "sites",
+        "run_records",
+        "run_logs",
+        "browser_profiles",
+        "site_folders",
+        "settings",
+        "notification_channels",
+        "notification_receipts",
+    ] {
+        let sql = format!("SELECT count(*) FROM {table}");
+        let count = backup.query_row(&sql, [], |r| r.get::<_, i64>(0))?;
+        if shadow.query_row(&sql, [], |r| r.get::<_, i64>(0))? != count {
+            return Err("记录数不一致".into());
+        }
+        report[table] = json!(count);
+    }
+    check(&shadow)?;
+    Ok(report)
+}
+pub fn rollback(dir: &Path) -> Result<Value> {
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("runner.lock"))?;
+    fs2::FileExt::try_lock_exclusive(&lock)?;
+    let after = copy(
+        &read(&dir.join("runner.sqlite"))?,
+        &dir.join("after.sqlite"),
+    )?;
+    let unresolved =
+        after.query_row("SELECT count(*) FROM actions WHERE confirmed=0", [], |r| {
+            r.get::<_, i64>(0)
+        })?;
+    let restored = copy(
+        &read(&dir.join("before.sqlite"))?,
+        &dir.join("restore.sqlite"),
+    )?;
+    restored.execute_batch(
+        "BEGIN IMMEDIATE;
+ UPDATE sites SET enabled=0,schedule_enabled=0;
+ UPDATE site_folders SET schedule_enabled=0;
+ INSERT OR REPLACE INTO settings VALUES('dailyRunEnabled','false'),('notifyScheduledRuns','false');
+ COMMIT;",
+    )?;
+    check(&restored)?;
+    Ok(json!({"paused":true,"unresolved":unresolved,"actionsRetained":true}))
+}

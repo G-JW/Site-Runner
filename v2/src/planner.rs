@@ -4,12 +4,17 @@ use chrono_tz::Tz;
 use croner::Cron;
 use rusqlite::{params, Connection};
 
-pub fn revise(db: &mut Connection, task: &Task, now: i64, enabled: bool) -> Result<()> {
+pub fn revise(db: &Connection, task: &Task, now: i64, enabled: bool) -> Result<()> {
     let _: Cron = task.cron.parse()?;
     let _: Tz = task.zone.parse()?;
     let _: Tz = task.site_zone.parse()?;
     expand(db, now)?;
-    let tx = db.transaction()?;
+    let guard = if db.is_autocommit() {
+        Some(db.unchecked_transaction()?)
+    } else {
+        None
+    };
+    let tx = db;
     tx.execute(
         "UPDATE versions SET ends=? WHERE task=? AND ends IS NULL",
         params![now, task.id],
@@ -21,13 +26,15 @@ pub fn revise(db: &mut Connection, task: &Task, now: i64, enabled: bool) -> Resu
             params![task.id, serde_json::to_string(task)?, now, now],
         )?;
     }
-    tx.commit()?;
+    if let Some(tx) = guard {
+        tx.commit()?;
+    }
     Ok(())
 }
 
 // Enumerate local wall-clock triggers so the repeated DST hour has one logical key.
 // The caller must finish expansion for all versions before it settles any day.
-pub fn expand(db: &mut Connection, now: i64) -> Result<()> {
+pub fn expand(db: &Connection, now: i64) -> Result<()> {
     let plans = db
         .prepare("SELECT id,spec,cursor FROM versions WHERE ends IS NULL")?
         .query_map([], |r| {
@@ -52,7 +59,12 @@ pub fn expand(db: &mut Connection, now: i64) -> Result<()> {
             - 1;
         while cursor < end {
             let until = end.min(cursor + 3600);
-            let tx = db.transaction()?;
+            let guard = if db.is_autocommit() {
+                Some(db.unchecked_transaction()?)
+            } else {
+                None
+            };
+            let tx = db;
             let mut at = local(cursor).naive_local().and_utc();
             let limit = local(until)
                 .naive_local()
@@ -101,7 +113,9 @@ pub fn expand(db: &mut Connection, now: i64) -> Result<()> {
                 "UPDATE versions SET cursor=? WHERE id=?",
                 params![until, id],
             )?;
-            tx.commit()?;
+            if let Some(tx) = guard {
+                tx.commit()?;
+            }
             cursor = until;
         }
     }

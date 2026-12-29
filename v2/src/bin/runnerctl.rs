@@ -7,6 +7,28 @@ use std::{
 fn main() -> engine::Result<()> {
     let mut args = std::env::args().skip(1);
     let mode = args.next().unwrap_or_default();
+    if mode == "soak" {
+        return site_runner_lab::soak::start(&PathBuf::from(
+            args.next().ok_or("missing new directory")?,
+        ));
+    }
+    if mode.starts_with("--") {
+        let code = oneshot()?;
+        std::process::exit(code)
+    }
+    if mode == "shadow" || mode == "rollback" {
+        let first = PathBuf::from(args.next().ok_or("missing path")?);
+        let report = if mode == "shadow" {
+            site_runner_lab::migration::shadow(
+                &first,
+                &PathBuf::from(args.next().ok_or("missing new directory")?),
+            )?
+        } else {
+            site_runner_lab::migration::rollback(&first)?
+        };
+        println!("{report}");
+        return Ok(());
+    }
     if !matches!(mode.as_str(), "cli" | "mcp") {
         eprintln!("runnerctl cli|mcp <lab-directory>");
         std::process::exit(2)
@@ -40,4 +62,118 @@ fn main() -> engine::Result<()> {
         }
     }
     Ok(())
+}
+
+fn oneshot() -> engine::Result<i32> {
+    use site_runner_lab::{catalog, dashboard, runner};
+    let mut args = std::env::args().skip(1);
+    let mut cmd = String::new();
+    let (mut dir, mut target, mut headed) = (None, None, None);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--user-data" if dir.is_none() => {
+                let Some(path) = args
+                    .next()
+                    .filter(|v| !v.is_empty() && !v.starts_with("--"))
+                else {
+                    return Ok(2);
+                };
+                dir = Some(PathBuf::from(path))
+            }
+            "--headless" | "--headed" if headed.is_none() => headed = Some(arg == "--headed"),
+            "--list-sites" | "--list-folders" | "--run-all" | "--run-site" | "--run-folder"
+            | "--summary" | "--help"
+                if cmd.is_empty() =>
+            {
+                if arg == "--run-site" || arg == "--run-folder" {
+                    target = args
+                        .next()
+                        .filter(|v| !v.is_empty() && !v.starts_with("--"));
+                    if target.is_none() {
+                        return Ok(2);
+                    }
+                }
+                cmd = arg
+            }
+            _ => return Ok(2),
+        }
+    }
+    if cmd.is_empty() {
+        return Ok(2);
+    }
+    if cmd == "--help" {
+        println!("Site Runner Lab · local simulations only\n--list-sites | --list-folders | --run-all | --run-site ID | --run-folder NAME | --summary [--headless|--headed] [--user-data DIR]");
+        return Ok(0);
+    }
+    let root = dir
+        .or_else(|| std::env::var_os("SITE_RUNNER_USER_DATA").map(PathBuf::from))
+        .or_else(|| dirs::data_dir().map(|p| p.join("com.siterunner.lab")))
+        .ok_or("无法获取用户目录")?;
+    std::fs::create_dir_all(&root)?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(root.join("runner.lock"))?;
+    if fs2::FileExt::try_lock_exclusive(&lock).is_err() {
+        return Ok(3);
+    }
+    let mut db = rusqlite::Connection::open(root.join("runner.sqlite"))?;
+    engine::init(&db)?;
+    engine::recover(&mut db, runner::now())?;
+    let mut sites = catalog::list(&db)?;
+    let folders = sites
+        .iter()
+        .filter(|s| !s.group.is_empty())
+        .map(|s| s.group.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    match cmd.as_str() {
+        "--summary" => {
+            let data = dashboard::snapshot(&db)?;
+            println!("{}", json!({"days":data["days"]}));
+            return Ok(0);
+        }
+        "--list-sites" => {
+            println!(
+                "{}",
+                json!({"sites":sites.iter().map(|s|json!({"id":s.id,"name":s.name,"enabled":s.enabled})).collect::<Vec<_>>() })
+            );
+            return Ok(0);
+        }
+        "--list-folders" => {
+            println!(
+                "{}",
+                json!({"folders":folders.iter().map(|s|json!({"name":s,"id":s})).collect::<Vec<_>>() })
+            );
+            return Ok(0);
+        }
+        "--run-folder" => {
+            let group = target.unwrap();
+            if !folders.contains(&group) {
+                return Ok(2);
+            }
+            sites.retain(|s| s.group == group && s.enabled)
+        }
+        "--run-site" => {
+            let name = target.unwrap();
+            let exact = sites.iter().any(|s| s.id == name);
+            sites.retain(|s| if exact { s.id == name } else { s.name == name });
+            if sites.len() != 1 {
+                println!("{}", json!({"error":"Missing or ambiguous site"}));
+                return Ok(2);
+            }
+        }
+        _ => sites.retain(|s| s.enabled),
+    }
+    let mut results = vec![];
+    for site in sites {
+        results.push(catalog::manual(&mut db, &site, headed.unwrap_or(false))?)
+    }
+    let failed = results.iter().filter(|v| v["status"] == "failed").count();
+    println!(
+        "{}",
+        json!({"total":results.len(),"failed":failed,"success":results.len()-failed,"results":results,"notifications":[],"stopped":false})
+    );
+    Ok(i32::from(failed > 0))
 }

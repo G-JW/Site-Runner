@@ -25,8 +25,9 @@
         </div>
         <div id="grid"></div>
         <div class="legend">
-          <span>🟢 全部成功</span><span>🟠 部分失败</span
-          ><span>🔴 全部失败</span><span>◌ 待核对或遗漏</span>
+          <span class="ok">全部成功</span><span class="part">部分失败</span
+          ><span class="bad">全部失败</span
+          ><span class="ring">待核对或遗漏</span>
         </div>
       </section>
       <section id="summary" aria-live="polite"></section>
@@ -48,11 +49,33 @@
       </div>
       <p id="planStatus"></p>
       <hr />
+      <div class="row">
+        <h2>任务</h2>
+        <button id="new">新建任务</button
+        ><button id="rules">规则导入导出</button>
+      </div>
+      <p>
+        <input
+          id="query"
+          placeholder="搜索名称或分组"
+          aria-label="搜索名称或分组"
+        />
+      </p>
+      <div id="sites"></div>
+      <details>
+        <summary>分组计划</summary>
+        <p>仅对选择继承计划的任务生效。留空 Cron 关闭分组计划。</p>
+        <input id="folder" placeholder="分组名称" /><input
+          id="expression"
+          placeholder="0 9 * * *"
+        /><button id="setFolder">保存分组计划</button>
+      </details>
+      <hr />
       <h3>Agent 草稿</h3>
       <div id="drafts"></div>
     </section>
     <section id="log" class="panel" hidden>
-      <h2>模拟通知</h2>
+      <h2 id="noticeHeading">模拟通知</h2>
       <div id="messages"></div>
       <h2>尝试历史</h2>
       <div id="attempts"></div>
@@ -66,10 +89,48 @@
       </div>
       <hr />
       <h3>通知</h3>
-      <p>验证程序仅记录模拟桌面和手机消息，未连接真实渠道。</p>
+      <p id="routeInfo"></p>
       <button id="quit">退出程序</button>
     </section>
-    <footer>本地验证 · 仅模拟站点和通知</footer>
+    <footer id="foot">本地验证 · 仅模拟站点和通知</footer>
   </main>
+  <dialog id="editor">
+    <form id="siteForm">
+      <h2>编辑模拟任务</h2>
+      <input type="hidden" name="id" />
+      <label>名称<input name="name" required maxlength="42" /></label>
+      <label>场景<select name="adapter" id="adapter"></select></label>
+      <label>档案别名<input name="profile" required maxlength="42" /></label>
+      <small>相同档案按同一活动防重。需要独立测试时，请使用不同的别名。</small>
+      <label
+        >分组<input name="group" placeholder="未分类" maxlength="42"
+      /></label>
+      <label
+        >计划<select id="policy">
+          <option value="">仅手动</option>
+          <option value="inherit">继承分组</option>
+          <option value="custom">自定义 Cron</option>
+        </select></label
+      >
+      <label id="custom"
+        >Cron<input name="cron" placeholder="0 9 * * *"
+      /></label>
+      <label><input type="checkbox" name="enabled" />启用任务</label>
+      <small>全局每日计划会接管所有启用的任务。</small>
+      <p id="editError" role="alert"></p>
+      <div class="row">
+        <button class="primary">保存</button
+        ><button type="button" id="discard">放弃修改</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="transfer">
+    <h2>模拟任务规则</h2>
+    <p>下方为当前筛选结果。粘贴规则后可导入为停用副本。</p>
+    <textarea id="ruleText" rows="12"></textarea>
+    <p id="importError" role="alert"></p>
+    <button id="import">导入为副本</button
+    ><button id="cancelImport">关闭</button>
+  </dialog>
   <script src="app.js"></script>
 </html>

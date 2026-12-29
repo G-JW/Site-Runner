@@ -1,0 +1,58 @@
+// Assemble a local-only test bundle. This is intentionally outside the release pipeline.
+import { cpSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+if (process.platform !== "darwin") throw Error("macOS only");
+const target = resolve(process.env.CARGO_TARGET_DIR || "v2/target");
+const app = join(target, "Site Runner Lab.app");
+const bin = join(app, "Contents/MacOS");
+const assets = join(app, "Contents/Resources");
+mkdirSync(app);
+mkdirSync(bin, { recursive: true });
+mkdirSync(assets, { recursive: true });
+for (const exe of ["runnerctl", "site-runner-lab"])
+  cpSync(join(target, "release", exe), join(bin, exe));
+cpSync(process.execPath, join(bin, "node"));
+for (const file of [
+  "contract.json",
+  "scenario.mjs",
+  "checkin.mjs",
+  "worker.mjs",
+])
+  cpSync(join("v2", file), join(assets, file));
+const playwright = realpathSync("node_modules/playwright");
+const core = dirname(
+  createRequire(join(playwright, "index.js")).resolve(
+    "playwright-core/package.json",
+  ),
+);
+for (const [name, src] of [
+  ["playwright", playwright],
+  ["playwright-core", core],
+]) {
+  cpSync(src, join(assets, "node_modules", name), {
+    recursive: true,
+    filter: (p) => !p.startsWith(join(src, "node_modules")),
+  });
+}
+cpSync("assets/branding/icon.icns", join(assets, "icon.icns"));
+writeFileSync(
+  join(app, "Contents/Info.plist"),
+  `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>Site Runner Lab</string>
+<key>CFBundleIdentifier</key><string>com.siterunner.lab</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleExecutable</key><string>site-runner-lab</string>
+<key>CFBundleShortVersionString</key><string>2.0.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleIconFile</key><string>icon.icns</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>`,
+);
+for (const exe of ["node", "runnerctl"])
+  execFileSync("codesign", ["--force", "--sign", "-", join(bin, exe)]);
+execFileSync("codesign", ["--force", "--sign", "-", app]);
+execFileSync("codesign", ["--verify", "--deep", "--strict", app]);
+console.log(app);

@@ -1,0 +1,210 @@
+use crate::{
+    dashboard,
+    engine::{self, Result, Task},
+    planner, runner,
+};
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Site {
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    pub group: String,
+    pub adapter: String,
+    pub profile: String,
+    pub cron: String,
+    pub enabled: bool,
+}
+impl Site {
+    pub fn task(&self) -> Task {
+        let mut t = dashboard::task(&self.adapter);
+        t.id = self.id.clone();
+        t.group = self.group.clone();
+        t.profile = self.profile.clone();
+        t
+    }
+}
+pub fn list(db: &Connection) -> Result<Vec<Site>> {
+    let mut stmt = db.prepare(
+        "SELECT id,name,folder,adapter,profile,cron,enabled FROM catalog ORDER BY rowid",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(Site {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                group: r.get(2)?,
+                adapter: r.get(3)?,
+                profile: r.get(4)?,
+                cron: r.get(5)?,
+                enabled: r.get(6)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+fn valid(cron: &str) -> bool {
+    cron.len() <= 64 && cron.split_whitespace().count() == 5 && cron.parse::<croner::Cron>().is_ok()
+}
+pub fn refresh(db: &Connection, s: &Site, ts: i64, daily: &Value) -> Result<()> {
+    let mut t = s.task();
+    let (enabled, expression, source) = if daily["enabled"] == true {
+        (
+            s.enabled,
+            format!("{} {} * * *", daily["minute"], daily["hour"]),
+            "daily",
+        )
+    } else if s.cron == "inherit" {
+        let cron: String = db.query_row(
+            "SELECT coalesce((SELECT cron FROM group_schedule WHERE folder=?),'')",
+            [&s.group],
+            |r| r.get(0),
+        )?;
+        (s.enabled && !cron.is_empty(), cron, "folder")
+    } else {
+        (s.enabled && !s.cron.is_empty(), s.cron.clone(), "custom")
+    };
+    if enabled {
+        t.cron = expression
+    }
+    t.source = source.into();
+    t.catch_up = source == "daily";
+    planner::revise(db, &t, ts, enabled)
+}
+fn put(db: &Connection, s: &mut Site) -> Result<()> {
+    if s.name.trim().is_empty()
+        || s.profile.trim().is_empty()
+        || [&s.name, &s.group, &s.profile]
+            .iter()
+            .any(|v| v.len() > 128 || v.chars().any(char::is_control))
+        || !matches!(
+            s.adapter.as_str(),
+            "done"
+                | "ready"
+                | "login"
+                | "wrong"
+                | "challenge"
+                | "late"
+                | "double"
+                | "extra"
+                | "conflict"
+                | "rate"
+                | "flaky"
+                | "lost"
+                | "offline"
+                | "rejected"
+                | "empty"
+                | "midnight"
+                | "redirect"
+        )
+        || !(s.cron.is_empty() || s.cron == "inherit" || valid(&s.cron))
+    {
+        return Err("请检查名称、档案、模拟场景和五段 Cron".into());
+    }
+    if s.id.is_empty() {
+        s.id = db.query_row("SELECT hex(randomblob(12))", [], |r| r.get(0))?
+    } else if !db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM catalog WHERE id=?)",
+        [&s.id],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Err("任务不存在".into());
+    }
+    db.execute(
+        "INSERT OR REPLACE INTO catalog VALUES(?,?,?,?,?,?,?)",
+        params![s.id, s.name, s.group, s.adapter, s.profile, s.cron, s.enabled],
+    )?;
+    Ok(())
+}
+pub fn save(db: &mut Connection, v: &Value) -> Result<String> {
+    let mut s: Site = serde_json::from_value(v.clone())?;
+    let tx = db.transaction()?;
+    let ts = runner::now();
+    put(&tx, &mut s)?;
+    refresh(&tx, &s, ts, &dashboard::daily(&tx)?)?;
+    planner::expand(&tx, ts)?;
+    engine::settle(&tx, &dashboard::day(ts), ts)?;
+    tx.commit()?;
+    Ok(s.id)
+}
+pub fn edit(db: &mut Connection, op: &str, v: &Value) -> Result<()> {
+    if op == "save" {
+        save(db, v)?;
+        return Ok(());
+    }
+    if op == "manual" {
+        let s = list(db)?
+            .into_iter()
+            .find(|s| s.id == v["id"])
+            .ok_or("找不到任务")?;
+        manual(db, &s, false)?;
+        return Ok(());
+    }
+    let tx = db.transaction()?;
+    let ts = runner::now();
+    match op {
+        "import" => {
+            let mut rows: Vec<Site> = serde_json::from_value(v.clone())?;
+            if rows.len() > 500 || v.to_string().len() > 10_000_000 {
+                return Err("超过导入上限".into());
+            }
+            for s in &mut rows {
+                s.enabled = false;
+                s.id.clear();
+                put(&tx, s)?
+            }
+        }
+        "remove" => {
+            let id = v["id"].as_str().ok_or("缺少任务 ID")?;
+            if matches!(id, "done" | "ready" | "login") {
+                return Err("内置样例支持停用".into());
+            }
+            let s = list(&tx)?
+                .into_iter()
+                .find(|s| s.id == id)
+                .ok_or("任务不存在")?;
+            planner::revise(&tx, &s.task(), ts, false)?;
+            tx.execute("DELETE FROM catalog WHERE id=?", [id])?;
+        }
+        "group" => {
+            let folder = v["group"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .ok_or("缺少分组")?;
+            let cron = v["cron"].as_str().ok_or("缺少 Cron")?;
+            if !cron.is_empty() && !valid(cron) {
+                return Err("五段 Cron 无效".into());
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO group_schedule VALUES(?,?)",
+                [folder, cron],
+            )?;
+            for s in list(&tx)?
+                .into_iter()
+                .filter(|s| s.group == folder && s.cron == "inherit")
+            {
+                refresh(&tx, &s, ts, &dashboard::daily(&tx)?)?
+            }
+        }
+        _ => return Err("操作未开放".into()),
+    }
+    planner::expand(&tx, ts)?;
+    engine::settle(&tx, &dashboard::day(ts), ts)?;
+    tx.commit()?;
+    Ok(())
+}
+pub fn manual(db: &mut Connection, s: &Site, headed: bool) -> Result<Value> {
+    let mut t = s.task();
+    t.source = "manual".into();
+    let now = runner::now();
+    let key: String = db.query_row("SELECT hex(randomblob(16))", [], |r| r.get(0))?;
+    let id = engine::insert(db, &t, &dashboard::day(now), now, now + 60, None, &key)?;
+    runner::run_mode(db, id, false, headed)?;
+    let code: String = db.query_row("SELECT code FROM jobs WHERE id=?", [id], |r| r.get(0))?;
+    Ok(
+        serde_json::json!({"siteId":s.id,"code":code,"status":if matches!(code.as_str(),"ALREADY_DONE"|"CHECKED_IN"|"CONFIRMED_DONE"){"success"}else{"failed"}}),
+    )
+}

@@ -282,3 +282,145 @@ fn new_revision_invalidates_approval() {
     assert!(agent::review(&mut db, 2, "activate").is_err());
     assert_eq!(count(&db, "versions"), 0);
 }
+#[test]
+fn three_days_replayed_with_restarts_and_duplicate_wakeups() {
+    use crate::{notify, planner};
+    let mut db = setup();
+    let mut t = Task::demo("ready", "A");
+    t.zone = "UTC".into();
+    t.site_zone = "UTC".into();
+    t.cron = "0 * * * *".into();
+    planner::revise(&mut db, &t, -1, true).unwrap();
+    let mut writes = 0;
+    let mut reports = vec![];
+    for hour in 0..72 {
+        let ts = hour * 3600;
+        for _ in 0..2 {
+            planner::expand(&mut db, ts).unwrap();
+            let id = db
+                .query_row("SELECT id FROM jobs WHERE due=?", [ts], |r| r.get(0))
+                .unwrap();
+            if let Some(l) = claim(&mut db, id, ts).unwrap() {
+                if l.prior == Some(true) {
+                    finish(&mut db, &l, ts + 1, "CONFIRMED_DONE").unwrap();
+                } else {
+                    assert!(permit(&mut db, &l, ts + 1).unwrap());
+                    writes += 1;
+                    finish(&mut db, &l, ts + 2, "CHECKED_IN").unwrap();
+                }
+            }
+            recover(&mut db, ts + 3).unwrap();
+            notify::drain(&mut db, ts + 4, |m| {
+                reports.push(m.title.clone());
+                (200, None)
+            })
+            .unwrap();
+        }
+    }
+    assert_eq!(writes, 3);
+    assert_eq!(count(&db, "attempts"), 72);
+    assert_eq!(reports.len(), 3);
+    assert!(reports
+        .iter()
+        .all(|s| s.contains("【已完成】Site Runner · 24/24")));
+}
+#[test]
+fn transactional_failure_reopens_without_replay() {
+    let mut db = setup();
+    let id = add(&mut db, "one", "A", 10);
+    let l = claim(&mut db, id, 10).unwrap().unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail BEFORE INSERT ON actions BEGIN SELECT RAISE(ABORT,'full'); END;",
+    )
+    .unwrap();
+    assert!(permit(&mut db, &l, 11).is_err());
+    assert_eq!(count(&db, "actions"), 0);
+    db.execute_batch("DROP TRIGGER fail; CREATE TRIGGER fail BEFORE INSERT ON deliveries BEGIN SELECT RAISE(ABORT,'full'); END;").unwrap();
+    assert!(permit(&mut db, &l, 12).unwrap());
+    assert!(finish(&mut db, &l, 13, "CHECKED_IN").is_err());
+    assert_eq!(count(&db, "events"), 0);
+    db.execute_batch("DROP TRIGGER fail").unwrap();
+    recover(&mut db, 14).unwrap();
+    assert_eq!(summary(&db, DAY).unwrap()["unknown"], 1);
+    assert!(retry(&mut db, id, 15).unwrap());
+    let verify = claim(&mut db, id, 16).unwrap().unwrap();
+    assert_eq!(verify.prior, Some(false));
+    assert!(!permit(&mut db, &verify, 17).unwrap());
+}
+#[test]
+fn trial_reuses_action_without_entering_daily_count() {
+    let mut db = setup();
+    let mut t = Task::demo("ready", "A");
+    t.source = "trial".into();
+    let trial = schedule(&mut db, &t, DAY, 10, 70).unwrap();
+    let l = claim(&mut db, trial, 10).unwrap().unwrap();
+    assert!(permit(&mut db, &l, 11).unwrap());
+    finish(&mut db, &l, 12, "CHECKED_IN").unwrap();
+    assert_eq!(summary(&db, DAY).unwrap()["total"], 0);
+    assert_eq!(count(&db, "events"), 0);
+    let id = add(&mut db, "daily", "A", 20);
+    let l = claim(&mut db, id, 20).unwrap().unwrap();
+    assert_eq!(l.prior, Some(true));
+    assert!(!permit(&mut db, &l, 21).unwrap());
+    finish(&mut db, &l, 22, "CONFIRMED_DONE").unwrap();
+    assert_eq!(summary(&db, DAY).unwrap()["total"], 1);
+    assert_eq!(count(&db, "events"), 1);
+}
+#[test]
+fn catalog_daily_overrides_manual_and_restores_custom() {
+    use crate::{catalog, dashboard};
+    let mut db = setup();
+    let mut input = serde_json::json!({"name":"签到","group":"工作","adapter":"ready","enabled":true,"cron":"","profile":"A"});
+    let id = catalog::save(&mut db, &input).unwrap();
+    assert_eq!(count(&db, "versions"), 0);
+    dashboard::configure(&mut db, 9, 0, true).unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM versions WHERE ends IS NULL",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        4
+    );
+    input["id"] = id.clone().into();
+    input["cron"] = "0 12 * * *".into();
+    catalog::save(&mut db, &input).unwrap();
+    dashboard::configure(&mut db, 9, 0, false).unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT json_extract(spec,'$.cron') FROM versions WHERE ends IS NULL",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "0 12 * * *"
+    );
+}
+#[test]
+fn channel_config_never_backfills_or_leaks() {
+    use crate::channels::*;
+    let mut db = setup();
+    let config = Settings {
+        desktop: false,
+        ntfy_url: "https://example.invalid/proxy".into(),
+        topic: "fixture".into(),
+        webhook: String::new(),
+        token: "SENSITIVE".into(),
+    };
+    configure(&mut db, &config).unwrap();
+    let id = add(&mut db, "one", "a", 0);
+    let l = claim(&mut db, id, 10).unwrap().unwrap();
+    finish(&mut db, &l, 11, "LOGIN_REQUIRED").unwrap();
+    assert_eq!(count(&db, "deliveries"), 2);
+    configure(&mut db, &Settings::default()).unwrap();
+    let mut sends = 0;
+    crate::notify::drain(&mut db, 12, |_| {
+        sends += 1;
+        (200, None)
+    })
+    .unwrap();
+    assert_eq!(sends, 0);
+    let body = crate::dashboard::snapshot(&db).unwrap().to_string();
+    assert!(!body.contains("SENSITIVE") && !body.contains("example.invalid"));
+}

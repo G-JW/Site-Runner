@@ -34,3 +34,4 @@ test-results/
 .vscode/
 .idea/
 /target/
+channels.private.json

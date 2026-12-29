@@ -13,13 +13,16 @@ pub fn now() -> i64 {
 }
 
 pub fn run(db: &mut Connection, id: i64, login: bool) -> Result<()> {
+    run_mode(db, id, login, false)
+}
+pub fn run_mode(db: &mut Connection, id: i64, login: bool, headed: bool) -> Result<()> {
     let Some(l) = claim(db, id, now())? else {
         return Ok(());
     };
     let (code, writes) = if l.prior == Some(true) {
         ("CONFIRMED_DONE".to_owned(), 0)
     } else {
-        execute(db, &l, login).unwrap_or_else(|_| ("BROWSER_UNAVAILABLE".to_owned(), 0))
+        execute(db, &l, login, headed).unwrap_or_else(|_| ("BROWSER_UNAVAILABLE".to_owned(), 0))
     };
     if !finish(db, &l, now(), &code)? {
         recover(db, now())?
@@ -31,15 +34,29 @@ pub fn run(db: &mut Connection, id: i64, login: bool) -> Result<()> {
     Ok(())
 }
 
-fn execute(db: &mut Connection, l: &Lease, login: bool) -> Result<(String, i64)> {
-    let mut cmd = Command::new("node");
+fn execute(db: &mut Connection, l: &Lease, login: bool, headed: bool) -> Result<(String, i64)> {
+    let binary = std::env::current_exe()?;
+    let bin = binary.parent().ok_or("无法定位执行器")?;
+    let assets = bin.join("../Resources");
+    let packaged = cfg!(target_os = "macos") && bin.ends_with("Contents/MacOS");
+    let worker = if packaged {
+        assets.join("worker.mjs")
+    } else {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("worker.mjs")
+    };
+    let mut cmd = if packaged {
+        Command::new(bin.join("node"))
+    } else {
+        Command::new("node")
+    };
+    cmd.env_remove("NODE_OPTIONS").env_remove("NODE_PATH");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
-    let mut child=cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"),"/worker.mjs"))
- .arg(json!({"name":l.task.adapter,"day":l.business,"readOnly":l.prior.is_some(),"login":login}).to_string())
+    let mut child=cmd.arg(worker)
+ .arg(json!({"headed":headed,"name":l.task.adapter,"day":l.business,"readOnly":l.prior.is_some(),"login":login}).to_string())
  .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
     let (tx, rx) = mpsc::channel();
     let output = child.stdout.take().unwrap();

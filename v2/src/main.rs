@@ -2,6 +2,7 @@
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use site_runner_lab::{
+    channels,
     dashboard::*,
     engine, notify, planner,
     runner::{now, run},
@@ -23,7 +24,10 @@ use tauri_plugin_autostart::ManagerExt;
 
 enum Request {
     Schedule,
+    Receipt(notify::Outgoing, u16, Option<i64>),
+    Edit(String, Value, Sender<Result<(), String>>),
     Retry(i64),
+    Resend(i64),
     Review(i64, String),
     Daily(i64, i64, bool),
     Pause,
@@ -33,6 +37,8 @@ struct Core {
     tx: Sender<Request>,
     status: Mutex<Value>,
     rendered: AtomicBool,
+    settings: Option<channels::Settings>,
+    route: Mutex<Option<String>>,
 }
 fn show(app: &AppHandle) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
@@ -42,7 +48,10 @@ fn show(app: &AppHandle) -> tauri::Result<()> {
         w.set_focus()?;
     } else {
         WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
-            .visible(!std::env::args().any(|s| s == "--cycles"))
+            .visible(
+                !(std::env::args().any(|s| s == "--smoke")
+                    && std::env::args().any(|s| s == "--cycles")),
+            )
             .min_inner_size(390., 460.)
             .title("Site Runner · 本地验证")
             .inner_size(960., 636.)
@@ -53,7 +62,11 @@ fn show(app: &AppHandle) -> tauri::Result<()> {
 
 #[tauri::command]
 fn status(app: AppHandle) -> Value {
-    app.state::<Core>().status.lock().unwrap().clone()
+    let core = app.state::<Core>();
+    let mut s = core.status.lock().unwrap().clone();
+    s["route"] = json!(core.route.lock().unwrap().take());
+    s["simulation"] = json!(core.settings.is_none());
+    s
 }
 #[tauri::command]
 fn rendered(app: AppHandle, done: i64) {
@@ -61,6 +74,19 @@ fn rendered(app: AppHandle, done: i64) {
     if s["days"][s["today"].as_str().unwrap_or("")]["done"] == done {
         app.state::<Core>().rendered.store(true, Ordering::SeqCst);
     }
+}
+#[tauri::command]
+async fn catalog(app: AppHandle, op: String, value: Value) -> Result<(), String> {
+    let (tx, rx) = mpsc::channel();
+    app.state::<Core>()
+        .tx
+        .send(Request::Edit(op, value, tx))
+        .map_err(|_| "核心已退出".to_owned())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        rx.recv().unwrap_or_else(|_| Err("核心已退出".into()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 fn action(
@@ -74,6 +100,7 @@ fn action(
     let req = match op.as_str() {
         "schedule" => Request::Schedule,
         "trial" | "activate" | "disable" => Request::Review(id.ok_or("无效草稿")?, op),
+        "resend" => Request::Resend(id.ok_or("无效消息")?),
         "retry" => Request::Retry(id.ok_or("无效任务")?),
         "daily" => Request::Daily(
             hour.ok_or("缺少小时")?,
@@ -119,8 +146,19 @@ fn publish(h: &AppHandle, db: &Connection, error: Option<String>) {
 }
 fn cycle(h: &AppHandle, db: &mut Connection, req: Option<Request>) -> engine::Result<u64> {
     match req {
+        Some(Request::Receipt(job, status, retry)) => {
+            notify::record(db, job, now(), status, retry)?
+        }
+        Some(Request::Edit(op, value, reply)) => {
+            let result = site_runner_lab::catalog::edit(db, &op, &value).map_err(|e| e.to_string());
+            publish(h, db, None);
+            let _ = reply.send(result);
+        }
         Some(Request::Schedule) => arrange(db, now())?,
         Some(Request::Review(row, step)) => site_runner_lab::agent::review(db, row, &step)?,
+        Some(Request::Resend(id)) => {
+            db.execute("UPDATE deliveries SET state='pending',next_try=0,tries=0 WHERE event=? AND state='failed' AND EXISTS(SELECT 1 FROM channels c WHERE c.id=deliveries.channel AND c.revision=deliveries.revision AND c.enabled)",[id])?;
+        }
         Some(Request::Retry(id)) => repair(db, id)?,
         Some(Request::Daily(hour, minute, on)) => configure(db, hour, minute, on)?,
         Some(Request::Pause) => {
@@ -137,14 +175,59 @@ fn cycle(h: &AppHandle, db: &mut Connection, req: Option<Request>) -> engine::Re
     planner::expand(db, now())?;
     if let Some(id) = due(db)? {
         let login = db.query_row(
-            "SELECT repaired AND code='LOGIN_REQUIRED' FROM jobs WHERE id=?",
+            "SELECT (repaired AND code='LOGIN_REQUIRED') OR EXISTS(
+             SELECT 1 FROM preferences WHERE name='logged:'||json_extract(jobs.spec,'$.profile')
+           ) FROM jobs WHERE id=?",
             [id],
             |r| r.get(0),
         )?;
         run(db, id, login)?;
+        if login {
+            db.execute("INSERT OR IGNORE INTO preferences SELECT 'logged:'||json_extract(spec,'$.profile'),'true' FROM jobs WHERE id=? AND state='done'",[id])?;
+        }
     }
-    // The lab deliberately has only in-memory desktop and mobile sinks.
-    notify::drain(db, now(), |_| (200, None))?;
+    if let Some(config) = &h.state::<Core>().settings {
+        let mut queues = std::collections::BTreeMap::new();
+        for job in notify::take(db, now())? {
+            queues
+                .entry(job.message.channel.clone())
+                .or_insert_with(Vec::new)
+                .push(job);
+        }
+        for (_, jobs) in queues {
+            let app = h.clone();
+            let config = config.clone();
+            std::thread::spawn(move || {
+                for job in jobs {
+                    let m = &job.message;
+                    let result = if m.channel == "desktop" {
+                        let h = app.clone();
+                        let day = m.day.clone();
+                        channels::desktop(m, move || {
+                            *h.state::<Core>().route.lock().unwrap() = Some(day.clone());
+                            let a = h.clone();
+                            let _ = h.run_on_main_thread(move || {
+                                let _ = show(&a);
+                                let _ = a.emit("changed", ());
+                            });
+                        })
+                    } else {
+                        config.mobile(m)
+                    };
+                    if app
+                        .state::<Core>()
+                        .tx
+                        .send(Request::Receipt(job, result.0, result.1))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        }
+    } else {
+        notify::drain(db, now(), |_| (200, None))?;
+    }
     publish(h, db, None);
     delay(db)
 }
@@ -260,7 +343,7 @@ fn main() {
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
-            action, status, startup, quit, rendered
+            action, status, startup, quit, rendered, catalog
         ])
         .setup(move |app| {
             let h = app.handle().clone();
@@ -289,11 +372,36 @@ fn main() {
             let mut db = Connection::open(&path)?;
             engine::init(&db)?;
             engine::recover(&mut db, now())?;
+            let settings=if smoke{None}else{channels::Settings::load(&dir)?};
+            if let Some(config)=&settings{channels::configure(&mut db,config)?}
+            else{
+              db.execute_batch("UPDATE channels SET enabled=0; INSERT OR REPLACE INTO channels VALUES('desktop','desktop',1,1),('mobile','mock',1,1);")?;
+            }
             app.manage(Core {
+                settings,route:Mutex::new(None),
                 tx,
                 status: Mutex::new(snapshot(&db)?),
                 rendered: AtomicBool::new(false),
             });
+            #[cfg(target_os = "macos")]
+            {
+                let exit = tauri::menu::MenuItem::with_id(
+                    app,
+                    "exit-lab",
+                    "退出 Site Runner",
+                    true,
+                    Some("CmdOrCtrl+Q"),
+                )?;
+                let submenu = tauri::menu::SubmenuBuilder::new(app, "Site Runner")
+                    .item(&exit)
+                    .build()?;
+                app.set_menu(MenuBuilder::new(app).item(&submenu).build()?)?;
+                app.on_menu_event(|app, event| {
+                    if event.id().as_ref() == "exit-lab" {
+                        quit(app.clone())
+                    }
+                });
+            }
             let menu = MenuBuilder::new(app)
                 .text("open", "打开验证窗口")
                 .text("pause", "暂停或恢复每日模拟计划")

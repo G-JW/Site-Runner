@@ -130,7 +130,9 @@ function draw() {
     );
   if (s.next) make(p, "p", "下次计划 · " + time(s.next));
   if (s.pending && !s.next) make(p, "p", "正在执行");
-  const jobs = data.jobs.filter((j) => j.day === selected);
+  const jobs = data.jobs.filter(
+    (j) => j.day === selected && !["trial", "manual"].includes(j.source),
+  );
   for (const j of jobs.filter((j) =>
     ["unknown", "failed", "missed", "stopped"].includes(j.state),
   )) {
@@ -160,7 +162,14 @@ function draw() {
 }
 function history() {
   el("messages").replaceChildren();
-  for (const { message: m } of data.notices) {
+  for (const {
+    message: m,
+    state,
+    tries,
+    next,
+    response,
+    uncertain,
+  } of data.notices) {
     const line = make(
       el("messages"),
       "div",
@@ -168,6 +177,28 @@ function history() {
       "line",
     );
     make(line, "p", m.body);
+    const label = {
+      accepted: data.simulation ? "模拟接收" : "已交给渠道",
+      failed: "未送达",
+      pending: "等待发送",
+      cancelled: "目的地已变更或停用",
+      sending: "发送中",
+    };
+    make(
+      line,
+      "p",
+      m.channel +
+        " · " +
+        label[state] +
+        " · 尝试 " +
+        tries +
+        " 次" +
+        (response ? " · " + response : "") +
+        (uncertain ? " · 可能重复" : "") +
+        (state === "pending" && next ? " · 下次 " + time(next) : ""),
+    );
+    if (state === "failed")
+      button(line, "仅重试消息", () => action("resend", { id: m.id }));
     button(line, "查看 " + m.day, () => select(m.day));
   }
   el("attempts").replaceChildren();
@@ -191,7 +222,23 @@ async function refresh() {
   data = await invoke("status");
   el("notice").textContent = data.error || "";
   if (!data.today) return;
+  if (data.route) {
+    selected = localStorage.selected = data.route;
+    view("home");
+  }
   selected ||= data.today;
+  const live = data.simulation === false;
+  el("noticeHeading").textContent = live ? "通知投递" : "模拟通知";
+  el("routeInfo").textContent = live
+    ? "已启用渠道 · " + (data.routes.join("、") || "无")
+    : "仅记录模拟消息。未连接真实渠道。";
+  el("foot").textContent = live
+    ? "本地模拟站点 · 通知按私有配置投递"
+    : "本地验证 · 仅模拟站点和通知";
+  if (!data.error && data.notices.some((n) => n.state === "failed"))
+    el("notice").textContent = "有通知未送达，请在记录中查看。";
+  for (const s of data.sites) names[s.id] = s.name;
+  renderSites();
   draw();
   history();
   el("drafts").replaceChildren();
@@ -267,4 +314,165 @@ el("toggle").onclick = () => {
 };
 view(localStorage.choice ? "home" : "settings");
 check(null);
+
+const form = el("siteForm");
+const scenarios = {
+  ready: "可签到",
+  done: "已签到",
+  login: "未登录",
+  wrong: "账号不符",
+  challenge: "需要验证",
+  late: "延迟已签",
+  double: "重复按钮",
+  extra: "只有补签",
+  conflict: "状态冲突",
+  rate: "请求限流",
+  flaky: "短暂故障",
+  lost: "回执丢失",
+  offline: "提交断网",
+  rejected: "明确拒绝",
+  empty: "无业务证据",
+  midnight: "跨业务日",
+  redirect: "越界跳转",
+};
+for (const [key, label] of Object.entries(scenarios))
+  make(el("adapter"), "option", label).value = key;
+function siteValue() {
+  const value = Object.fromEntries(new FormData(form));
+  value.enabled = form.elements.enabled.checked;
+  if (el("policy").value !== "custom") value.cron = el("policy").value;
+  return value;
+}
+function edit(s) {
+  for (const [k, v] of Object.entries(s)) {
+    if (k === "enabled") form.elements.enabled.checked = v;
+    else if (form.elements.namedItem(k)) form.elements.namedItem(k).value = v;
+  }
+  el("policy").value = !s.cron
+    ? ""
+    : s.cron === "inherit"
+      ? "inherit"
+      : "custom";
+  el("custom").hidden = el("policy").value !== "custom";
+  if (el("custom").hidden) form.elements.cron.value = "";
+  el("editError").textContent = "";
+  el("editor").showModal();
+}
+el("policy").onchange = () =>
+  (el("custom").hidden = el("policy").value !== "custom");
+form.oninput = () => (localStorage.draft = JSON.stringify(siteValue()));
+el("discard").onclick = () => {
+  delete localStorage.draft;
+  el("editor").close();
+};
+el("new").onclick = () =>
+  edit({
+    id: "",
+    name: "",
+    adapter: "ready",
+    profile: "",
+    group: "",
+    cron: "",
+    enabled: false,
+  });
+const change = async (op, value) => {
+  await invoke("catalog", { op, value });
+  await refresh();
+};
+form.onsubmit = async (event) => {
+  event.preventDefault();
+  const value = siteValue();
+  if (el("policy").value === "custom" && !value.cron.trim()) {
+    el("editError").textContent = "请填写 Cron";
+    return;
+  }
+  try {
+    await change("save", value);
+    delete localStorage.draft;
+    el("editor").close();
+  } catch (e) {
+    el("editError").textContent = String(e);
+  }
+};
+function filtered() {
+  const q = el("query").value.trim().toLowerCase();
+  return data.sites.filter((s) =>
+    (s.name + " " + s.group).toLowerCase().includes(q),
+  );
+}
+function renderSites() {
+  const p = el("sites");
+  p.replaceChildren();
+  if (localStorage.draft)
+    button(p, "恢复未保存的草稿", () => edit(JSON.parse(localStorage.draft)));
+  for (const s of filtered()) {
+    const line = make(p, "div", "", "line row");
+    const info = make(line, "div", s.name, "info");
+    make(
+      info,
+      "small",
+      (s.group || "未分类") +
+        " · " +
+        scenarios[s.adapter] +
+        " · " +
+        (!s.enabled
+          ? "已停用"
+          : data.daily.enabled
+            ? "全局每日"
+            : s.cron === "inherit"
+              ? "分组计划"
+              : s.cron || "仅手动"),
+    );
+    const op = async (name, value) => {
+      try {
+        await change(name, value);
+      } catch (e) {
+        el("notice").textContent = String(e);
+      }
+    };
+    button(line, "运行", async (e) => {
+      e.target.disabled = true;
+      await op("manual", { id: s.id });
+      view("log");
+    });
+    button(line, s.enabled ? "停用" : "启用", () =>
+      op("save", { ...s, enabled: !s.enabled }),
+    );
+    button(line, "编辑", () => edit(s));
+    button(line, "复制", () =>
+      edit({ ...s, id: "", name: s.name + " 副本", enabled: false }),
+    );
+    if (!["ready", "done", "login"].includes(s.id))
+      button(line, "删除", (e) => {
+        const b = e.target;
+        b.textContent = "确认删除";
+        b.onclick = () => op("remove", { id: s.id });
+      });
+  }
+}
+el("query").oninput = renderSites;
+el("setFolder").onclick = async () => {
+  try {
+    await change("group", {
+      group: el("folder").value.trim(),
+      cron: el("expression").value.trim(),
+    });
+  } catch (e) {
+    el("notice").textContent = String(e);
+  }
+};
+el("rules").onclick = () => {
+  el("importError").textContent = "";
+  el("ruleText").value = JSON.stringify(filtered(), null, 2);
+  el("transfer").showModal();
+};
+el("cancelImport").onclick = () => el("transfer").close();
+el("import").onclick = async () => {
+  try {
+    await change("import", JSON.parse(el("ruleText").value));
+    el("transfer").close();
+  } catch (e) {
+    el("importError").textContent = String(e);
+  }
+};
 listen("changed", refresh).then(refresh);

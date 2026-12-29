@@ -6,7 +6,11 @@ const lines = input[Symbol.asyncIterator]();
 let browser;
 try {
   const options = JSON.parse(process.argv[2]);
-  browser = await chromium.launch({ channel: "msedge", timeout: 10000 });
+  browser = await chromium.launch({
+    channel: "msedge",
+    headless: !options.headed,
+    timeout: 10000,
+  });
   const result = await scenario(browser, options, async () => {
     console.log("intent");
     return (await lines.next()).value === "grant";

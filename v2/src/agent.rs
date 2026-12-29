@@ -110,35 +110,52 @@ pub fn review(db: &mut Connection, row: i64, step: &str) -> Result<()> {
     t.zone = iana_time_zone::get_timezone()?;
     t.site_zone = t.zone.clone();
     let now = runner::now();
-    let next = match (step, stage.as_str()) {
-        ("trial", "disabled" | "failed") => {
-            let mut temp = Connection::open_in_memory()?;
-            engine::init(&temp)?;
-            let id = engine::schedule(&temp, &t, &crate::dashboard::day(now), now, now + 60)?;
-            runner::run(&mut temp, id, false)?;
-            if temp.query_row("SELECT state='done' FROM jobs", [], |r| r.get::<_, bool>(0))? {
-                "tested"
-            } else {
-                "failed"
-            }
+    if step == "trial" {
+        t.source = "trial".into();
+        t.id = format!("trial-{row}");
+        if !matches!(stage.as_str(), "disabled" | "failed") {
+            return Err("草稿版本已失效".into());
         }
+        let key: String = db.query_row("SELECT hex(randomblob(16))", [], |r| r.get(0))?;
+        let id = engine::insert(
+            db,
+            &t,
+            &crate::dashboard::day(now),
+            now,
+            now + 60,
+            None,
+            &key,
+        )?;
+        runner::run(db, id, false)?;
+        let passed: bool = db.query_row("SELECT state='done' FROM jobs WHERE id=?", [id], |r| {
+            r.get(0)
+        })?;
+        db.execute(
+            "UPDATE drafts SET stage=? WHERE rowid=?",
+            params![if passed { "tested" } else { "failed" }, row],
+        )?;
+        return Ok(());
+    }
+    let tx = db.transaction()?;
+    let next = match (step, stage.as_str()) {
         ("activate", "tested") => {
-            planner::revise(db, &t, now, true)?;
-            db.execute(
+            planner::revise(&tx, &t, now, true)?;
+            tx.execute(
                 "UPDATE drafts SET stage='superseded' WHERE id=? AND stage='active'",
                 [&d.id],
             )?;
             "active"
         }
         ("disable", "active") => {
-            planner::revise(db, &t, now, false)?;
+            planner::revise(&tx, &t, now, false)?;
             "disabled"
         }
         _ => return Err("请检查草稿版本或先进行模拟试运行".into()),
     };
-    db.execute(
+    tx.execute(
         "UPDATE drafts SET stage=? WHERE rowid=?",
         params![next, row],
     )?;
+    tx.commit()?;
     Ok(())
 }
