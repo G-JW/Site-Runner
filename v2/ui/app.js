@@ -642,7 +642,7 @@ async function refresh() {
     : d.enabled
       ? tr("每天 ") + t + tr(" 运行 · 关闭后按各任务计划运行")
       : tr("未启用");
-  await invoke("rendered", { done: data.days[data.today]?.done || 0 });
+  await invoke("rendered", { english, done: data.days[data.today]?.done || 0 });
 }
 async function action(op, params = {}) {
   try {
@@ -1528,4 +1528,70 @@ el("flowDialog").onclose = () => {
   originalSource = visual = null;
   el("steps").replaceChildren();
   el("flowPreview").textContent = el("flowMessage").value = "";
+};
+
+let guideGeneration = 0;
+function resetGuide() {
+  guideGeneration++;
+  el("guideOutput").replaceChildren();
+}
+function guideTargets() {
+  resetGuide();
+  const scope = el("guideScope").value,
+    select = el("guideTarget"),
+    old = select.value;
+  select.replaceChildren();
+  select.hidden = !["site", "folder"].includes(scope);
+  const sites = data?.sites || [];
+  if (scope === "site")
+    for (const site of sites) make(select, "option", site.name).value = site.id;
+  if (scope === "folder")
+    for (const group of new Set(sites.map((s) => s.group).filter(Boolean)))
+      make(select, "option", group).value = group;
+  if ([...select.options].some((o) => o.value === old)) select.value = old;
+}
+el("guide").ontoggle = guideTargets;
+el("guideScope").onchange = guideTargets;
+el("guideTime").oninput = el("guideTarget").onchange = resetGuide;
+el("generateGuide").onclick = async () => {
+  resetGuide();
+  const generation = guideGeneration,
+    output = el("guideOutput");
+  try {
+    const paths = await invoke("automation_paths");
+    if (generation !== guideGeneration) return;
+    const commands = window.systemGuide.guide({
+      ...paths,
+      scope: el("guideScope").value,
+      time: el("guideTime").value,
+      target: el("guideTarget").value,
+    });
+    make(
+      output,
+      "h4",
+      {
+        macos: "macOS · launchd",
+        linux: "Linux · systemd",
+        windows: "Windows · PowerShell",
+      }[paths.platform],
+    );
+    for (const [key, label] of Object.entries({
+      list: "列出任务",
+      run: "单次执行",
+      install: "注册每日任务",
+      inspect: "查看系统状态",
+      disable: "停用系统任务",
+      remove: "停用后移除",
+    })) {
+      const box = make(output, "textarea", "");
+      box.setAttribute("aria-label", tr(label));
+      box.before(make(output, "h4", tr(label)));
+      box.readOnly = true;
+      box.value = commands[key];
+      box.rows = key === "install" ? 8 : 3;
+      box.onfocus = () => box.select();
+    }
+  } catch {
+    output.textContent = tr("请检查时间和目标或确认已安装命令行工具");
+  }
 };

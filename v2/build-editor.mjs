@@ -34,3 +34,12 @@ buildSync({
   bundle: true,
   minify: true,
 });
+buildSync({
+  entryPoints: ["v2/guide.mjs"],
+  outfile: "v2/ui/generated/guide.js",
+  globalName: "systemGuide",
+  platform: "browser",
+  format: "iife",
+  bundle: true,
+  minify: true,
+});

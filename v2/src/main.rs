@@ -23,7 +23,25 @@ use tauri::{
 };
 use tauri_plugin_autostart::ManagerExt;
 
+struct MenuLabels {
+    items: Vec<(
+        tauri::menu::MenuItem<tauri::Wry>,
+        &'static str,
+        &'static str,
+    )>,
+    english: AtomicBool,
+}
+impl MenuLabels {
+    fn apply(&self, english: bool) -> tauri::Result<()> {
+        for (item, zh, en) in &self.items {
+            item.set_text(if english { *en } else { *zh })?;
+        }
+        self.english.store(english, Ordering::SeqCst);
+        Ok(())
+    }
+}
 enum Request {
+    Language(bool),
     Schedule,
     EditorProbe(bool),
     TryDraft(Value, Sender<Result<Value, String>>),
@@ -83,6 +101,18 @@ fn show(app: &AppHandle) -> tauri::Result<()> {
 }
 
 #[tauri::command]
+fn automation_paths(app: AppHandle) -> Result<Value, String> {
+    let exe = std::env::current_exe()
+        .map_err(|_| "无法定位程序")?
+        .with_file_name(format!("runnerctl{}", std::env::consts::EXE_SUFFIX));
+    if !exe.is_file() {
+        return Err("缺少 runnerctl".into());
+    }
+    let core = app.state::<Core>();
+    let root = core.path.parent().ok_or("缺少数据目录")?;
+    Ok(json!({"platform":std::env::consts::OS,"executable":exe.to_str(),"userData":root.to_str()}))
+}
+#[tauri::command]
 fn status(app: AppHandle) -> Value {
     let core = app.state::<Core>();
     let mut s = core.status.lock().unwrap().clone();
@@ -96,7 +126,10 @@ fn status(app: AppHandle) -> Value {
     s
 }
 #[tauri::command]
-fn rendered(app: AppHandle, done: i64) {
+fn rendered(app: AppHandle, done: i64, english: bool) {
+    if app.state::<MenuLabels>().english.load(Ordering::SeqCst) != english {
+        let _ = app.state::<Core>().tx.send(Request::Language(english));
+    }
     let s = app.state::<Core>().status.lock().unwrap().clone();
     if s["days"][s["today"].as_str().unwrap_or("")]["done"] == done {
         app.state::<Core>().rendered.store(true, Ordering::SeqCst);
@@ -341,6 +374,13 @@ fn cycle(h: &AppHandle, db: &mut Connection, req: Option<Request>) -> engine::Re
         Some(Request::Agent(id)) => {
             site_runner_lab::mailbox::process(db, &h.path().app_data_dir()?, &id)?
         }
+        Some(Request::Language(english)) => {
+            h.state::<MenuLabels>().apply(english)?;
+            db.execute(
+                "INSERT OR REPLACE INTO preferences(name,value) VALUES('ui_language',?)",
+                [if english { "en" } else { "zh-CN" }],
+            )?;
+        }
         Some(Request::Permission(client, enabled)) => {
             site_runner_lab::agent::authorize(db, &client, enabled)?
         }
@@ -473,6 +513,15 @@ fn smoke_check(
     db: &mut Connection,
     rx: &mpsc::Receiver<Request>,
 ) -> engine::Result<()> {
+    let labels = h.state::<MenuLabels>();
+    labels.apply(true)?;
+    if labels.items[0].0.text()? != "Open Site Runner Lab" {
+        return Err("English tray label missing".into());
+    }
+    labels.apply(false)?;
+    if labels.items[0].0.text()? != "打开验证窗口" {
+        return Err("Chinese tray label missing".into());
+    }
     let s = snapshot(db)?;
     let summary = &s["days"][day(now())];
     let n = s["notices"].as_array().unwrap().len();
@@ -576,6 +625,7 @@ fn main() {
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
+            automation_paths,
             browsers,
             preview_agent,
             preview_schedule,
@@ -639,12 +689,51 @@ fn main() {
                 batch: Mutex::new(Batch::default()),
                 senders: Mutex::new(Vec::new()),
             });
+            let english: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM preferences WHERE name='ui_language' AND value='en')",
+                [],
+                |r| r.get(0),
+            )?;
+            let mut labels = MenuLabels {
+                items: Vec::new(),
+                english: AtomicBool::new(english),
+            };
+            let mut menu = MenuBuilder::new(app);
+            for (id, zh, en) in [
+                ("open", "打开验证窗口", "Open Site Runner Lab"),
+                (
+                    "pause",
+                    "暂停全部自动计划（保留已到期任务）",
+                    "Pause schedules (keep due tasks)",
+                ),
+                (
+                    "resume",
+                    "恢复自动计划（跳过暂停期间）",
+                    "Resume schedules (skip paused interval)",
+                ),
+                ("quit", "退出验证程序", "Quit Site Runner Lab"),
+            ] {
+                let item = tauri::menu::MenuItem::with_id(
+                    app,
+                    id,
+                    if english { en } else { zh },
+                    true,
+                    None::<&str>,
+                )?;
+                menu = menu.item(&item);
+                labels.items.push((item, zh, en));
+            }
+            let menu = menu.build()?;
             #[cfg(target_os = "macos")]
             {
                 let exit = tauri::menu::MenuItem::with_id(
                     app,
                     "exit-lab",
-                    "退出 Site Runner",
+                    if english {
+                        "Quit Site Runner"
+                    } else {
+                        "退出 Site Runner"
+                    },
                     true,
                     Some("CmdOrCtrl+Q"),
                 )?;
@@ -652,18 +741,16 @@ fn main() {
                     .item(&exit)
                     .build()?;
                 app.set_menu(MenuBuilder::new(app).item(&submenu).build()?)?;
+                labels
+                    .items
+                    .push((exit, "退出 Site Runner", "Quit Site Runner"));
                 app.on_menu_event(|app, event| {
                     if event.id().as_ref() == "exit-lab" {
                         quit(app.clone())
                     }
                 });
             }
-            let menu = MenuBuilder::new(app)
-                .text("open", "打开验证窗口")
-                .text("pause", "暂停全部自动计划（保留已到期任务）")
-                .text("resume", "恢复自动计划（跳过暂停期间）")
-                .text("quit", "退出验证程序")
-                .build()?;
+            app.manage(labels);
             if !std::env::args().any(|s| s == "--no-tray") {
                 if let Err(e) = TrayIconBuilder::new()
                     .icon(app.default_window_icon().unwrap().clone())

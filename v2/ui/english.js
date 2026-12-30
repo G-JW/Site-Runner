@@ -1,4 +1,24 @@
 window.englishLabels = {
+  系统自动化向导: "System scheduler guide",
+  "仅生成本机命令，不会安装。与桌面共用数据时请先退出程序，占用时返回 3。请勿重复安排同一任务。":
+    "Generates local commands only. Quit the desktop app before sharing its data. A locked directory returns 3. Avoid scheduling the same task twice.",
+  每天触发时间: "Daily trigger",
+  运行范围: "Run scope",
+  只处理到期任务和通知: "Due tasks and notifications only",
+  全部启用任务: "All enabled tasks",
+  "指定任务（包括停用项）": "One task (including disabled)",
+  分组内启用任务: "Enabled tasks in a group",
+  "到期模式每天只唤醒一次。请与计划时间对齐，普通 Cron 仅在触发分钟内有效。":
+    "Due mode wakes once daily. Match the planned time. Regular Cron runs only within the trigger minute.",
+  生成命令: "Generate commands",
+  列出任务: "List tasks",
+  单次执行: "Run once",
+  注册每日任务: "Register daily task",
+  查看系统状态: "Inspect schedule",
+  停用系统任务: "Disable schedule",
+  停用后移除: "Remove after disabling",
+  请检查时间和目标或确认已安装命令行工具:
+    "Check time, target and CLI installation",
   可视化步骤: "Visual steps",
   "只生成旧版模板代码。请勿填写密码、令牌或个人信息。":
     "Generates legacy template code only. Do not enter passwords, tokens or personal information.",

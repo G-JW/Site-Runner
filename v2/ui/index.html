@@ -144,6 +144,32 @@
         ><button id="later">暂不</button>
       </div>
       <hr />
+      <details id="guide">
+        <summary>系统自动化向导</summary>
+        <p>
+          仅生成本机命令，不会安装。与桌面共用数据时请先退出程序，占用时返回
+          3。请勿重复安排同一任务。
+        </p>
+        <label
+          >每天触发时间<input id="guideTime" type="time" value="09:00"
+        /></label>
+        <label
+          >运行范围<select id="guideScope">
+            <option value="due">只处理到期任务和通知</option>
+            <option value="all">全部启用任务</option>
+            <option value="site">指定任务（包括停用项）</option>
+            <option value="folder">分组内启用任务</option>
+          </select></label
+        >
+        <select id="guideTarget" hidden aria-label="目标"></select>
+        <p>
+          到期模式每天只唤醒一次。请与计划时间对齐，普通 Cron
+          仅在触发分钟内有效。
+        </p>
+        <button id="generateGuide">生成命令</button>
+        <div id="guideOutput" role="status"></div>
+      </details>
+      <hr />
       <h3>浏览器</h3>
       <button id="browserCheck">检查安装状态</button>
       <button id="installBrowser" hidden>下载托管 Chromium</button>
@@ -363,6 +389,7 @@
     <button id="applyFlow" class="primary">应用到模板</button
     ><button id="cancelFlow">取消</button>
   </dialog>
+  <script src="generated/guide.js"></script>
   <script src="generated/flow.js"></script>
   <script src="english.js"></script>
   <script src="app.js"></script>

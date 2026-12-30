@@ -20,6 +20,7 @@ test("calendar navigation, drafts and responsive layout in Edge", async (t) => {
         "index.html",
         "generated/editor.js",
         "generated/flow.js",
+        "generated/guide.js",
         "generated/editor.css",
         "generated/worker.js",
         "generated/syntax.js",
@@ -103,37 +104,43 @@ test("calendar navigation, drafts and responsive layout in Edge", async (t) => {
     window.__TAURI__ = {
       core: {
         invoke: async (op, args) =>
-          op === "preview_schedule" || op === "preview_agent"
-            ? { source: "daily", zone: "UTC", times: ["2026-12-30 09:00"] }
-            : op === "try_draft"
-              ? { code: "CHECKED_IN", writes: 1, evidence: "daily-status" }
-              : op === "catalog"
-                ? (window.lastEdit = args)
-                : op === "templates"
-                  ? templates
-                  : op === "status"
-                    ? data
-                    : op === "day_jobs"
-                      ? data.jobs
-                      : op === "records"
-                        ? [
-                            {
-                              time: 100,
-                              name: "历史任务",
-                              stage: "inspect",
-                              trace: [
-                                ["open", 0],
-                                ["inspect", 217],
-                              ],
-                              evidence: "daily-status",
-                              opens: 1,
-                              clicks: 0,
-                              code: "ALREADY_DONE",
-                              generation: 1,
-                              writes: 0,
-                            },
-                          ]
-                        : false,
+          op === "automation_paths"
+            ? {
+                platform: "macos",
+                executable: "/app/runnerctl",
+                userData: "/app/data",
+              }
+            : op === "preview_schedule" || op === "preview_agent"
+              ? { source: "daily", zone: "UTC", times: ["2026-12-30 09:00"] }
+              : op === "try_draft"
+                ? { code: "CHECKED_IN", writes: 1, evidence: "daily-status" }
+                : op === "catalog"
+                  ? (window.lastEdit = args)
+                  : op === "templates"
+                    ? templates
+                    : op === "status"
+                      ? data
+                      : op === "day_jobs"
+                        ? data.jobs
+                        : op === "records"
+                          ? [
+                              {
+                                time: 100,
+                                name: "历史任务",
+                                stage: "inspect",
+                                trace: [
+                                  ["open", 0],
+                                  ["inspect", 217],
+                                ],
+                                evidence: "daily-status",
+                                opens: 1,
+                                clicks: 0,
+                                code: "ALREADY_DONE",
+                                generation: 1,
+                                writes: 0,
+                              },
+                            ]
+                          : false,
       },
       event: { listen: async (_, callback) => (window.update = callback) },
     };
@@ -220,6 +227,17 @@ test("calendar navigation, drafts and responsive layout in Edge", async (t) => {
   await page.locator("#query").fill("其他");
   await expect(page.locator("#moveBar")).toBeHidden();
   await page.locator("[data-view=settings]").click();
+  await page.locator("#guide summary").click();
+  await page.locator("#generateGuide").click();
+  await expect(page.locator("#guideOutput textarea").nth(1)).toHaveValue(
+    /--run-due/,
+  );
+  await page.locator("#guideScope").selectOption("site");
+  await expect(page.locator("#guideOutput")).toBeEmpty();
+  await page.locator("#generateGuide").click();
+  await expect(page.locator("#guideOutput textarea").nth(1)).toHaveValue(
+    /--run-site/,
+  );
   await page.locator("#theme").selectOption("dark");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await page.locator("[data-view=plans]").click();
