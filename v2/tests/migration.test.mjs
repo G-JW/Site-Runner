@@ -173,3 +173,49 @@ test("private snapshot restores to a paused copy without replay or inherited per
   );
   snapshot.close();
 });
+
+test("archive cleanup protects latest, altered, unrecognized and linked snapshots", async (t) => {
+  const { utimesSync, symlinkSync } = await import("node:fs");
+  const parent = mkdtempSync(join(tmpdir(), "lab-retention-"));
+  t.after(() => rmSync(parent, { force: true, recursive: true }));
+  const call = (...args) =>
+    spawnSync(process.env.RUNNER_CTL || "target/debug/runnerctl", args, {
+      encoding: "utf8",
+    });
+  assert.equal(call("--list-sites", "--user-data", parent).status, 0);
+  for (const [i, name] of ["one", "two", "newest"].entries()) {
+    const folder = join(parent, name);
+    assert.equal(
+      call("backup-lab", join(parent, "runner.sqlite"), folder).status,
+      0,
+    );
+    for (const file of ["snapshot.sqlite", "snapshot.sqlite.sha256"])
+      utimesSync(join(folder, file), 100 + i, 100 + i);
+  }
+  symlinkSync(
+    join(parent, "one"),
+    join(parent, "alias"),
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  assert.notEqual(
+    call("preview-backups", join(parent, "alias"), "30").status,
+    0,
+  );
+  const preview = () =>
+    JSON.parse(call("preview-backups", parent, "30").stdout);
+  const plan = preview();
+  assert.equal(plan.count, 2);
+  const apply = (token) => call("clean-backups", parent, "30", token);
+  assert.notEqual(apply("0-" + plan.token.split("-")[1]).status, 0);
+  const file = join(parent, "two", "snapshot.sqlite");
+  utimesSync(file, Date.now() / 1000, Date.now() / 1000);
+  assert.notEqual(apply(plan.token).status, 0);
+  assert.ok(existsSync(join(parent, "one", "snapshot.sqlite")));
+  writeFileSync(join(parent, "two", "extra"), "protected");
+  const next = preview();
+  assert.equal(next.count, 1);
+  assert.equal(apply(next.token).status, 0);
+  assert.ok(!existsSync(join(parent, "one", "snapshot.sqlite")));
+  assert.ok(existsSync(file));
+  assert.ok(existsSync(join(parent, "newest", "snapshot.sqlite")));
+});

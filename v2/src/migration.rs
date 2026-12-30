@@ -336,3 +336,144 @@ pub fn snapshot_lab(source: &Path, destination: &Path, restore: bool) -> Result<
     }
     Ok(json!({"restoredPaused":restore,"actions":actions,"unresolved":unknown}))
 }
+
+// Only sealed backup-lab directories are eligible. Shadow migrations, restored
+// databases and user files never participate in this retention policy.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+struct Archive {
+    name: String,
+    size: u64,
+    modified: u128,
+    sealed: u128,
+    digest: String,
+}
+
+fn plain_directory(path: &Path) -> Result<bool> {
+    let info = path.symlink_metadata()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if info.file_attributes() & 0x400 != 0 {
+            return Ok(false);
+        }
+    }
+    Ok(info.is_dir())
+}
+
+fn archive(path: &Path) -> Result<Option<Archive>> {
+    if !plain_directory(path)? {
+        return Ok(None);
+    }
+    let file = path.join("snapshot.sqlite");
+    let side = file.with_added_extension("sha256");
+    if !file.symlink_metadata().is_ok_and(|m| m.is_file())
+        || !side
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() == 64)
+        || fs::read_dir(path)?.count() != 2
+    {
+        return Ok(None);
+    }
+    let db = file.symlink_metadata()?;
+    let meta = side.symlink_metadata()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if (db.file_attributes() | meta.file_attributes()) & 0x400 != 0 {
+            return Ok(None);
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if db.nlink() != 1 || meta.nlink() != 1 {
+            return Ok(None);
+        }
+    }
+    let digest = fs::read_to_string(side)?;
+    if digest != checksum(&file)? {
+        return Ok(None);
+    }
+    let source = read(&file)?;
+    if !source.table_exists(None, "actions")? || !source.table_exists(None, "catalog")? {
+        return Ok(None);
+    }
+    check(&source)?;
+    drop(source);
+    if fs::read_dir(path)?.count() != 2 {
+        return Ok(None);
+    }
+    Ok(Some(Archive {
+        name: path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("invalid directory")?
+            .to_owned(),
+        size: db.len(),
+        modified: db
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos(),
+        sealed: meta
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos(),
+        digest,
+    }))
+}
+
+pub fn retain_backups(root: &Path, days: u32, confirm: Option<&str>) -> Result<Value> {
+    if !(1..=3650).contains(&days) || !plain_directory(root)? {
+        return Err("invalid archive root or retention".into());
+    }
+    let root = root.canonicalize()?;
+    let now = crate::runner::now();
+    let at = match confirm {
+        Some(t) => t
+            .split_once('-')
+            .ok_or("invalid preview")?
+            .0
+            .parse::<i64>()?,
+        None => now,
+    };
+    if !(0..600).contains(&now.saturating_sub(at)) {
+        return Err("preview expired".into());
+    }
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(&root)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            if let Some(info) = archive(&entry.path())? {
+                entries.push(info)
+            }
+        }
+    }
+    entries.sort();
+    let latest = entries.iter().map(|a| a.sealed).max().unwrap_or_default();
+    let cutoff = (at - i64::from(days) * 86400).max(0) as u128 * 1_000_000_000;
+    let digest = Sha256::digest(serde_json::to_vec(&(&root, days, at, &entries))?);
+    let hash: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    let token = format!("{at}-{hash}");
+    let candidates: Vec<_> = entries
+        .iter()
+        .filter(|a| a.sealed < latest && a.modified.max(a.sealed) < cutoff)
+        .collect();
+    if let Some(provided) = confirm {
+        if provided != token {
+            return Err("archive list changed, preview again".into());
+        }
+        for item in &candidates {
+            let dir = root.join(&item.name);
+            if archive(&dir)?.as_ref() != Some(*item) {
+                return Err("archive changed".into());
+            }
+            fs::remove_file(dir.join("snapshot.sqlite"))?;
+            fs::remove_file(dir.join("snapshot.sqlite.sha256"))?;
+            fs::remove_dir(dir)?;
+        }
+        return Ok(json!({"removed":candidates.len()}));
+    }
+    Ok(
+        json!({"count":candidates.len(),"bytes":candidates.iter().map(|a|a.size).sum::<u64>(),"token":token,"expires":at+600}),
+    )
+}

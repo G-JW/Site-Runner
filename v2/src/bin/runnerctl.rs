@@ -35,6 +35,23 @@ fn main() -> engine::Result<()> {
         let code = oneshot()?;
         std::process::exit(code)
     }
+    if matches!(mode.as_str(), "preview-backups" | "clean-backups") {
+        let root = PathBuf::from(args.next().ok_or("missing archive root")?);
+        let days = args.next().ok_or("missing days")?.parse::<u32>()?;
+        let token = if mode == "clean-backups" {
+            Some(args.next().ok_or("missing preview token")?)
+        } else {
+            None
+        };
+        if args.next().is_some() {
+            return Err("unexpected argument".into());
+        }
+        println!(
+            "{}",
+            site_runner_lab::migration::retain_backups(&root, days, token.as_deref())?
+        );
+        return Ok(());
+    }
     if matches!(mode.as_str(), "backup-lab" | "restore-lab") {
         let source = PathBuf::from(args.next().ok_or("missing database")?);
         let destination = PathBuf::from(args.next().ok_or("missing new directory")?);
