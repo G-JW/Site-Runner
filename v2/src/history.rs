@@ -5,7 +5,8 @@ use serde_json::{json, Value};
 pub(crate) fn known(stage: &str) -> bool {
     matches!(
         stage,
-        "prepare"
+        "navigate"
+            | "prepare"
             | "open"
             | "identify"
             | "inspect"
@@ -16,13 +17,13 @@ pub(crate) fn known(stage: &str) -> bool {
     )
 }
 pub fn page(db: &Connection, day: &str, task: &str, status: &str, index: u32) -> Result<Value> {
-    let mut stmt=db.prepare("SELECT j.id,j.task,a.started,a.phase,a.code,a.writes,a.generation,json_extract(j.spec,'$.source'),d.stage,d.evidence,d.opens,d.clicks,d.png IS NOT NULL,coalesce((SELECT entries FROM attempt_trace WHERE job=a.job AND generation=a.generation),'[]')
+    let mut stmt=db.prepare("SELECT j.id,j.task,a.started,a.phase,a.code,a.writes,a.generation,json_extract(j.spec,'$.source'),d.stage,d.evidence,d.opens,d.clicks,d.png IS NOT NULL,coalesce((SELECT entries FROM attempt_trace WHERE job=a.job AND generation=a.generation),'[]'),(SELECT metrics FROM attempt_metrics WHERE job=a.job AND generation=a.generation)
  FROM attempts a JOIN jobs j ON j.id=a.job LEFT JOIN attempt_details d ON d.job=a.job AND d.generation=a.generation
  WHERE (?1='' OR j.day=?1) AND (?2='' OR j.task=?2)
  AND (?3='' OR ?3=CASE WHEN a.code IN ('CHECKED_IN','ALREADY_DONE','CONFIRMED_DONE','VISITED') THEN 'success'
  WHEN a.code='SUBMISSION_UNKNOWN' THEN 'unknown' WHEN a.ended IS NULL THEN 'running' ELSE 'failed' END)
  ORDER BY a.started DESC,a.job DESC,a.generation DESC LIMIT 50 OFFSET ?4")?;
-    let rows=stmt.query_map(params![day,task,status,i64::from(index)*50],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"time":r.get::<_,i64>(2)?,"phase":r.get::<_,String>(3)?,"code":r.get::<_,Option<String>>(4)?,"writes":r.get::<_,Option<i64>>(5)?,"generation":r.get::<_,i64>(6)?,"source":r.get::<_,String>(7)?,"stage":r.get::<_,Option<String>>(8)?,"evidence":r.get::<_,Option<String>>(9)?,"opens":r.get::<_,Option<i64>>(10)?,"clicks":r.get::<_,Option<i64>>(11)?,"image":r.get::<_,bool>(12)?,"trace":serde_json::from_str::<Value>(&r.get::<_,String>(13)?).unwrap_or_default()})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let rows=stmt.query_map(params![day,task,status,i64::from(index)*50],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"time":r.get::<_,i64>(2)?,"phase":r.get::<_,String>(3)?,"code":r.get::<_,Option<String>>(4)?,"writes":r.get::<_,Option<i64>>(5)?,"generation":r.get::<_,i64>(6)?,"source":r.get::<_,String>(7)?,"stage":r.get::<_,Option<String>>(8)?,"evidence":r.get::<_,Option<String>>(9)?,"opens":r.get::<_,Option<i64>>(10)?,"clicks":r.get::<_,Option<i64>>(11)?,"image":r.get::<_,bool>(12)?,"metrics":r.get::<_,Option<String>>(14)?.and_then(|s|serde_json::from_str::<Value>(&s).ok()),"trace":serde_json::from_str::<Value>(&r.get::<_,String>(13)?).unwrap_or_default()})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(Value::Array(rows))
 }
 #[derive(PartialEq)]
@@ -86,6 +87,38 @@ pub fn capture(db: &Connection, id: i64, generation: i64, v: &Value) -> Result<(
             image
         ],
     )?;
+    // Never store free-form script output, URLs, request headers or bodies.
+    let mut metrics = serde_json::Map::new();
+    for key in [
+        "step",
+        "elapsed",
+        "entryStatus",
+        "postStatus",
+        "checkStatus",
+        "postFailed",
+        "actionError",
+        "syntaxLine",
+        "blocked",
+        "info",
+        "warn",
+        "error",
+    ] {
+        let bounds = match key {
+            "elapsed" => 0..=120000,
+            "entryStatus" | "postStatus" | "checkStatus" => 100..=599,
+            "postFailed" | "actionError" => 1..=1,
+            _ => 1..=1000000,
+        };
+        if let Some(n) = v["metrics"][key].as_u64().filter(|n| bounds.contains(n)) {
+            metrics.insert(key.into(), json!(n));
+        }
+    }
+    if !metrics.is_empty() {
+        db.execute(
+            "INSERT INTO attempt_metrics VALUES(?,?,?)",
+            params![id, generation, serde_json::to_string(&metrics)?],
+        )?;
+    }
     if let Some(entries) = v["trace"].as_array() {
         let mut trace = Vec::new();
         let mut last = 0;

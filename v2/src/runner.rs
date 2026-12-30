@@ -70,6 +70,7 @@ impl Running {
         if !finish_with_writes(db, l, ts, code, (writes >= 0).then_some(writes))? {
             expire(db, l, ts)?;
         } else if self.login
+            && l.task.adapter == "login"
             && l.prior != Some(true)
             && matches!(code, "CHECKED_IN" | "ALREADY_DONE" | "CONFIRMED_DONE")
         {
@@ -93,6 +94,12 @@ pub(crate) fn wave<T>(items: impl IntoIterator<Item = (T, Task)>, limit: usize) 
     let mut group = None;
     let mut selected = vec![];
     for (value, t) in items {
+        if t.adapter.starts_with("web:") {
+            if selected.is_empty() {
+                selected.push(value);
+            }
+            break;
+        }
         if !profiles.insert(t.profile) {
             continue;
         }
@@ -156,7 +163,9 @@ impl Batch {
                 session,
                 granted: false,
             };
-            if run.lease.prior == Some(true) {
+            if run.lease.prior == Some(true)
+                && !(run.lease.task.adapter.starts_with("web:") && run.lease.task.source == "trial")
+            {
                 run.finish(db, "CONFIRMED_DONE", 0)?;
                 report(&run.lease, "finished");
             } else {
@@ -166,7 +175,16 @@ impl Batch {
         if pending.is_empty() {
             return Ok(());
         }
+        let web = pending
+            .iter()
+            .any(|r| r.lease.task.adapter.starts_with("web:"));
+        if web {
+            self.worker = None;
+        }
         let result = self.execute(db, &mut pending, headed);
+        if web {
+            self.worker = None;
+        }
         if !pending.is_empty() {
             self.worker = None;
             let code = if result.is_err() {
@@ -214,10 +232,15 @@ impl Batch {
         let worker = self.worker.as_mut().unwrap();
         let input = worker.child.stdin.as_mut().ok_or("worker disconnected")?;
         let progress = OBSERVER.with(|slot| slot.get().is_some());
-        let commands:Vec<_>=pending.iter().map(|run|{
-            let l=&run.lease;
-            json!({"id":run.id,"progress":progress,"diagnostics":true,"visit":l.task.visit,"browser":l.task.browser,"headed":headed,"name":l.task.adapter,"day":l.business,"readOnly":l.prior.is_some(),"login":run.authenticated})
-        }).collect();
+        let commands: Vec<_> = pending.iter().map(|run| -> Result<Value> {
+            let l = &run.lease;
+            let mut v=json!({"id":run.id,"progress":progress,"diagnostics":true,"visit":l.task.visit,"browser":l.task.browser,"headed":headed,"name":l.task.adapter,"day":l.business,"readOnly":l.prior.is_some(),"login":run.authenticated});
+            if l.task.adapter.starts_with("web:") {
+                v["live"] = crate::live::payload(db, &l.task, l.id)?;
+                v["diagnostics"] = json!(false);
+            }
+            Ok(v)
+        }).collect::<Result<_>>()?;
         writeln!(input, "{}", json!({"batch":commands}))?;
         let deadline = Instant::now()
             + Duration::from_secs(if pending.iter().all(|r| r.lease.task.visit.is_some()) {
@@ -303,7 +326,7 @@ impl Batch {
                     }
                     "CONFIRMED_DONE" => {
                         (if granted {
-                            clicks == 1
+                            clicks == 1 && writes == 1
                         } else {
                             l.prior.is_some()
                         }) && v["phase"] == "reconcile"
@@ -346,7 +369,7 @@ impl Drop for Worker {
     }
 }
 
-fn node_command(file: &str) -> Result<Command> {
+pub(crate) fn node_command(file: &str) -> Result<Command> {
     let binary = std::env::current_exe()?;
     let bin = binary.parent().ok_or("无法定位执行器")?;
     let assets = bin.join("../Resources");
@@ -477,6 +500,48 @@ impl Recorder {
 pub fn portable(args: impl Iterator<Item = String>) -> Result<i32> {
     let status = node_command("portable.mjs")?.args(args).status()?;
     Ok(status.code().unwrap_or(1))
+}
+
+pub fn open_in_edge(target: &str) -> Result<()> {
+    let url = url::Url::parse(target)?;
+    if url.scheme() != "https"
+        || url.as_str() != target
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err("无效的只读地址".into());
+    }
+    let out = node_command("browsers.mjs")?.arg("edge-path").output()?;
+    let path: Option<std::path::PathBuf> = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    let edge = path
+        .filter(|p| p.is_absolute() && p.is_file())
+        .ok_or("未找到 Microsoft Edge")?;
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut c = Command::new("/usr/bin/open");
+        c.arg("-a")
+            .arg(edge.ancestors().nth(3).ok_or("未找到 Microsoft Edge")?);
+        c
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut command = Command::new(edge);
+    let mut child = command
+        .arg(target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    #[cfg(target_os = "macos")]
+    if !child.wait()?.success() {
+        return Err("无法打开 Microsoft Edge".into());
+    }
+    #[cfg(not(target_os = "macos"))]
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 pub fn browser_status() -> Result<Value> {

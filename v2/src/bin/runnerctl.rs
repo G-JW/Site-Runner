@@ -106,6 +106,31 @@ fn main() -> engine::Result<()> {
         );
         return Ok(());
     }
+    if mode == "stage-sites" {
+        let source = PathBuf::from(args.next().ok_or("missing sealed snapshot")?);
+        let target = PathBuf::from(args.next().ok_or("missing new directory")?);
+        if args.next().is_some() {
+            return Err("unexpected argument".into());
+        }
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&target)?;
+        let mut db = rusqlite::Connection::open(target.join("runner.sqlite"))?;
+        engine::init(&db)?;
+        println!(
+            "{}",
+            site_runner_lab::migration::import_sites(
+                &mut db,
+                &source,
+                &iana_time_zone::get_timezone()?
+            )?
+        );
+        return Ok(());
+    }
     if mode == "shadow" || mode == "rollback" {
         let first = PathBuf::from(args.next().ok_or("missing path")?);
         let report = if mode == "shadow" {

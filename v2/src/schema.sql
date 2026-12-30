@@ -52,3 +52,27 @@ CREATE TABLE IF NOT EXISTS attempt_trace(
  FOREIGN KEY(job,generation) REFERENCES attempts(job,generation) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS delivery_queue ON deliveries(state,channel,next_try);
 CREATE TABLE IF NOT EXISTS manual_policy(channel TEXT PRIMARY KEY, policy TEXT NOT NULL CHECK(policy IN ('normal','alert','all')));
+CREATE TABLE IF NOT EXISTS site_scripts(
+    id TEXT PRIMARY KEY, bound INTEGER NOT NULL, version INTEGER NOT NULL,
+    source TEXT NOT NULL, FOREIGN KEY(id,bound) REFERENCES drafts(id,revision)
+);
+
+CREATE TABLE IF NOT EXISTS live_plans(
+ draft INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, script INTEGER NOT NULL,
+ mode TEXT NOT NULL, path TEXT NOT NULL, trial INTEGER NOT NULL,
+ passed INTEGER DEFAULT 0, enabled INTEGER DEFAULT 0, code TEXT DEFAULT 'PENDING');
+
+CREATE TABLE IF NOT EXISTS attempt_metrics(
+ job INTEGER, generation INTEGER, metrics TEXT NOT NULL,
+ PRIMARY KEY(job,generation),
+ FOREIGN KEY(job,generation) REFERENCES attempts(job,generation) ON DELETE CASCADE);
+
+CREATE TABLE IF NOT EXISTS imported_sites(
+ id TEXT PRIMARY KEY,label TEXT NOT NULL,folder TEXT,original_policy TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS imported_runs(
+ task TEXT REFERENCES imported_sites(id),started TEXT NOT NULL,finished TEXT NOT NULL,
+ status TEXT NOT NULL,trigger TEXT NOT NULL,outcome TEXT);
+CREATE INDEX IF NOT EXISTS imported_runs_time ON imported_runs(started DESC);
+
+CREATE INDEX IF NOT EXISTS pending_plan_by_task ON jobs(task,due) WHERE state='pending' AND version IS NOT NULL;
+CREATE VIEW IF NOT EXISTS live_overview AS SELECT draft, json_object('row',draft,'expected',script,'mode',mode,'path',path,'enabled',enabled=1,'paused',enabled=2,'next',(SELECT min(due) FROM jobs WHERE task='web/'||live_plans.id AND state='pending' AND version IS NOT NULL AND live_plans.enabled=1),'passed',passed,'code',code,'trial',trial) AS details FROM live_plans;

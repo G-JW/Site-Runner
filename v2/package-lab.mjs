@@ -22,6 +22,7 @@ for (const file of [
   "scenario.mjs",
   "checkin.mjs",
   "worker.mjs",
+  "live.mjs",
   "legacy.mjs",
   "browsers.mjs",
   "record.mjs",

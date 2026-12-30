@@ -113,9 +113,11 @@ let dayRequest = 0;
 async function drawDay() {
   const token = ++dayRequest;
   try {
-    const jobs = await invoke("day_jobs", { date: selected });
+    const page = await invoke("day_jobs", { date: selected });
     if (token !== dayRequest) return;
-    data.jobs = jobs;
+    data.jobs = page.jobs;
+    data.days = page.days;
+    data.incomplete = page.incomplete;
     draw();
     document.dispatchEvent(new CustomEvent("day-drawn", { detail: selected }));
   } catch (error) {
@@ -250,11 +252,30 @@ function draw() {
         (codes[j.code] || j.code),
       "line row",
     );
+    if (j.source === "real" && j.count)
+      button(line, tr("查看诊断"), () => showAttempts(j.name, selected));
     if (today && (j.code === "LOGIN_REQUIRED" || j.state === "unknown"))
       button(
         line,
-        j.state === "unknown" ? tr("核对结果") : tr("模拟重新登录"),
-        () => action("retry", { id: j.id }),
+        j.state === "unknown"
+          ? tr("核对结果")
+          : j.source === "real"
+            ? tr("登录后重试")
+            : tr("模拟重新登录"),
+        async () => {
+          if (j.source === "real" && j.code === "LOGIN_REQUIRED") {
+            const d = data.drafts.find(
+              (x) => "web/" + x.name === j.name && x.live?.enabled,
+            );
+            if (!d) return;
+            try {
+              await invoke("live_login", { row: d.row, url: d.site.url });
+            } catch (e) {
+              return make(line, "p", String(e));
+            }
+          }
+          return action("retry", { id: j.id });
+        },
         "primary",
       );
   }
@@ -266,11 +287,15 @@ function draw() {
       make(d, "p", (names[j.name] || j.name) + " · " + codes[j.code]);
   }
   make(p, "hr", "");
-  button(p, tr("查看尝试历史"), () => {
-    el("filterDay").value = selected;
-    pageNo = 0;
-    view("log");
-  });
+  button(p, tr("查看尝试历史"), () => showAttempts("", selected));
+}
+function showAttempts(task, day = "") {
+  el("filterDay").value = day;
+  el("filterSite").value = task;
+  el("filterStatus").value = "";
+  pageNo = 0;
+  view("log");
+  el("filterSite").scrollIntoView({ block: "start" });
 }
 function history() {
   el("messages").replaceChildren();
@@ -323,6 +348,12 @@ function history() {
   site.replaceChildren();
   make(site, "option", tr("全部任务")).value = "";
   for (const s of data.sites) make(site, "option", s.name).value = s.id;
+  for (const d of data.drafts.filter((x) => x.target === "site"))
+    make(
+      site,
+      "option",
+      (d.legacy?.label || d.name) + " · " + tr("真实站点"),
+    ).value = "web/" + d.name;
   site.value = before;
   if (!el("log").hidden) loadPage();
 }
@@ -338,6 +369,12 @@ async function loadPage() {
       index: pageNo,
     });
     if (sequence !== token) return;
+    const expanded = new Set(
+      Array.from(
+        el("attempts").querySelectorAll("details[open]"),
+        (d) => d.dataset.attempt,
+      ),
+    );
     el("attempts").replaceChildren();
     for (const a of attempts) {
       const item = make(
@@ -356,16 +393,86 @@ async function loadPage() {
         tr("第 ") +
           a.generation +
           tr(" 次 · ") +
-          a.source +
+          (a.source === "trial"
+            ? tr("试运行")
+            : a.source === "real"
+              ? tr("定时签到")
+              : a.source) +
           tr(" · 写入 ") +
           (a.writes ?? tr("未知")),
       );
       if (a.stage) {
         if (a.trace?.length) {
           const details = make(item, "details", "");
-          make(details, "summary", tr("执行过程"));
-          for (const [stage, ms] of a.trace)
-            make(details, "p", "+" + ms + " ms · " + stages[stage]);
+          details.dataset.attempt = a.id + "/" + a.generation;
+          details.open = expanded.has(details.dataset.attempt);
+          const m = a.metrics;
+          make(
+            details,
+            "summary",
+            tr("执行过程") +
+              (m?.elapsed != null ? " · " + m.elapsed + " ms" : ""),
+          );
+          for (const [i, [stage, ms]] of a.trace.entries()) {
+            const end = a.trace[i + 1]?.[1] ?? m?.elapsed;
+            make(
+              details,
+              "p",
+              "+" +
+                ms +
+                " ms · " +
+                stages[stage] +
+                (end >= ms ? " · " + (end - ms) + " ms" : ""),
+            );
+          }
+          if (m) {
+            const statuses = [
+              [tr("入口"), m.entryStatus],
+              [tr("提交"), m.postStatus],
+              [tr("核对"), m.checkStatus],
+            ]
+              .filter((x) => x[1])
+              .map(([k, n]) => k + " HTTP " + n);
+            if (statuses.length) make(details, "p", statuses.join(" · "));
+            if (m.info || m.warn || m.error)
+              make(
+                details,
+                "p",
+                tr("脚本日志") +
+                  " · info " +
+                  (m.info || 0) +
+                  " · warn " +
+                  (m.warn || 0) +
+                  " · error " +
+                  (m.error || 0),
+              );
+            if (m.step) make(details, "p", tr("执行到步骤 ") + m.step);
+            if (m.blocked)
+              make(details, "p", tr("拦截的写请求") + " × " + m.blocked);
+            if (m.actionError)
+              make(details, "p", tr("执行操作时发生异常，已停止提交。"));
+            if (m.postFailed)
+              make(details, "p", tr("提交请求未正常结束，请核对站点记录。"));
+            const exportBox = make(details, "textarea", "");
+            exportBox.hidden = true;
+            exportBox.readOnly = true;
+            exportBox.rows = 4;
+            exportBox.value = JSON.stringify(
+              {
+                code: a.code,
+                stage: a.stage,
+                writes: a.writes,
+                metrics: m,
+                trace: a.trace,
+              },
+              null,
+              2,
+            );
+            button(details, tr("选中脱敏诊断"), () => {
+              exportBox.hidden = false;
+              exportBox.select();
+            });
+          }
         }
         make(
           item,
@@ -377,10 +484,18 @@ async function loadPage() {
               : tr("页面状态")) +
             tr(" · 访问 ") +
             a.opens +
-            tr(" 次 · 点击 ") +
+            (a.name.startsWith("web/")
+              ? tr(" 次 · 提交尝试 ")
+              : tr(" 次 · 点击 ")) +
             a.clicks +
             tr(" 次"),
         );
+      }
+      if (a.metrics?.syntaxLine)
+        make(item, "p", tr("脚本语法错误，行号 ") + a.metrics.syntaxLine);
+      if (a.name.startsWith("web/") && a.code === "SCRIPT_ERROR") {
+        const d = data.drafts.find((x) => "web/" + x.name === a.name);
+        if (d) button(item, tr("编辑站点脚本"), () => editSiteScript(d.row));
       }
       if (a.code === "SUBMISSION_UNKNOWN")
         make(item, "p", tr("可能已提交，请从日历核对当天状态，不要再次点击。"));
@@ -484,6 +599,7 @@ el("clean").onclick = async () => {
   }
 };
 const stages = {
+  navigate: tr("前置操作"),
   prepare: tr("准备"),
   open: tr("访问"),
   identify: tr("身份判断"),
@@ -512,6 +628,7 @@ function renderActivity(state) {
 }
 async function refresh() {
   data = await invoke("status");
+  const todayDone = data.days?.[data.today]?.done || 0;
   el("notice").textContent = data.error || "";
   if (!data.today) return;
   el("about").textContent =
@@ -559,11 +676,13 @@ async function refresh() {
     );
   }
   el("foot").textContent = live
-    ? tr("本地模拟站点 · 通知按私有配置投递")
-    : tr("本地验证 · 仅模拟站点和通知");
+    ? tr("通知按私有配置投递")
+    : tr("本地验证 · 模拟通知");
   if (!data.error && data.notices.some((n) => n.state === "failed"))
     el("notice").textContent = tr("有通知未送达，请在记录中查看。");
   for (const s of data.sites) names[s.id] = s.name;
+  for (const d of data.drafts.filter((x) => x.target === "site"))
+    names["web/" + d.name] = d.legacy?.label || d.name;
   renderActivity(data.activity);
   el("audit").replaceChildren();
   for (const row of data.audit || [])
@@ -619,26 +738,83 @@ async function refresh() {
   await drawDay();
   history();
   el("drafts").replaceChildren();
-  if (!data.drafts.length) make(el("drafts"), "p", tr("暂无本地草稿"));
+  el("simDrafts").replaceChildren();
   for (const d of data.drafts) {
     if (d.target === "site") {
       const item = make(
         el("drafts"),
         "div",
-        d.name + " · v" + d.revision + " · " + tr("已停用"),
+        (d.legacy?.label || d.name) +
+          " · v" +
+          d.revision +
+          " · " +
+          (d.live?.paused
+            ? tr("自动签到已暂停")
+            : d.live?.enabled
+              ? tr("自动签到已启用")
+              : tr("已停用")),
         "line",
       );
-      make(item, "p", d.site?.url || "");
+      item.dataset.filter = [
+        d.name,
+        d.legacy?.label,
+        d.legacy?.folder,
+        d.site.url,
+        d.site.profile,
+      ]
+        .join(" ")
+        .toLowerCase();
+      item.dataset.state = d.live?.paused
+        ? "paused"
+        : d.live?.enabled
+          ? "enabled"
+          : "off";
+      make(
+        item,
+        "p",
+        [d.site?.url, d.site.profile, d.site.zone].filter(Boolean).join(" · "),
+      );
+      if (d.legacy)
+        make(
+          item,
+          "small",
+          ["0.4.4", d.legacy.folder, d.legacy.policy]
+            .filter(Boolean)
+            .join(" · "),
+        );
+      if (d.live?.next)
+        make(
+          item,
+          "p",
+          tr("下次计划 · ") +
+            new Date(d.live.next * 1000).toLocaleString(locale),
+        );
       make(
         item,
         "small",
-        d.missing?.length
-          ? tr("待补充") +
-              " · " +
-              d.missing.map((k) => tr(intakeLabels[k])).join("、")
-          : tr("资料已填写，尚未验证"),
+        d.live?.passed
+          ? tr("试运行结果") + " · " + (codes[d.live.code] || d.live.code)
+          : d.demoDay
+            ? tr("已生成签到脚本") + " · " + d.demoDay
+            : d.missing?.length
+              ? tr("待补充") +
+                " · " +
+                d.missing.map((k) => tr(intakeLabels[k])).join("、")
+              : tr("资料已填写，尚未验证"),
       );
       button(item, tr("编辑站点资料"), () => editIntake(d));
+      button(item, tr("编辑站点脚本"), () => editSiteScript(d.row));
+      if (d.demoDay)
+        button(item, tr("审核 Agent 签到"), () => openLive(d), "primary");
+      else button(item, tr("登录与自动签到"), () => openLive(d));
+      if (d.site?.entry === "readOnly" || d.site?.statusPath)
+        button(item, tr("手动核对"), () => previewReview(d.row));
+      else
+        make(
+          item,
+          "p",
+          tr("如需手动核对，请先标明入口只读或填写独立核对路径。"),
+        );
       if (d.revision > 1 || (d.cron && d.site?.zone)) {
         const note = make(item, "small", "");
         button(item, tr("查看变更与计划"), async () => {
@@ -668,7 +844,7 @@ async function refresh() {
       continue;
     }
     const item = make(
-      el("drafts"),
+      el("simDrafts"),
       "div",
       d.name + " · v" + d.revision + " · " + names[d.target] + " · " + d.cron,
       "line",
@@ -708,6 +884,7 @@ async function refresh() {
     });
     button(item, text, () => action(op, { id: d.row }));
   }
+  filterWeb();
   const d = data.daily,
     t = pad(d.hour) + ":" + pad(d.minute);
   if (!el("time").value) {
@@ -729,7 +906,7 @@ async function refresh() {
     : d.enabled
       ? tr("每天 ") + t + tr(" 运行 · 关闭后按各任务计划运行")
       : tr("未启用");
-  await invoke("rendered", { english, done: data.days[data.today]?.done || 0 });
+  await invoke("rendered", { english, done: todayDone });
 }
 async function action(op, params = {}) {
   try {
@@ -1197,14 +1374,16 @@ let templates = [],
   importFile;
 function remember(slot, value) {
   return invoke("scratch", { slot, value }).catch(() => {
-    el(slot + "Error").textContent = english
-      ? "Could not keep unsaved changes in memory."
-      : "未能在内存中保留修改，请先保存再关闭窗口。";
+    el(slot === "siteScript" ? "templateError" : slot + "Error").textContent =
+      english
+        ? "Could not keep unsaved changes in memory."
+        : "未能在内存中保留修改，请先保存再关闭窗口。";
   });
 }
 function keepTemplate() {
   if (!el("templateEditor").open) return;
-  remember("template", {
+  remember(scriptDraft ? "siteScript" : "template", {
+    draft: scriptDraft,
     item: templateValue(),
     flow: el("flowDialog").open ? visual : null,
   });
@@ -1212,7 +1391,66 @@ function keepTemplate() {
 el("templateForm").addEventListener("input", (e) => {
   if (e.target !== el("source")) keepTemplate();
 });
-function openTemplate(item = {}) {
+let scriptDraft = null;
+async function editSiteScript(row) {
+  try {
+    const saved = await invoke("scratch", { slot: "siteScript" });
+    const draft = saved?.draft ?? (await invoke("site_script", { row }));
+    const options = await invoke("templates");
+    const list = el("scriptTemplates");
+    list.replaceChildren(
+      ...options.map((t, i) => new Option(t.name[locale], String(i))),
+    );
+    const copy = el("copyScript");
+    copy.disabled = !options.length;
+    const reset = () => (copy.textContent = tr("复制模板到脚本"));
+    list.onchange = reset;
+    reset();
+    copy.onclick = () => {
+      if (el("source").value && copy.textContent !== tr("确认替换当前脚本")) {
+        copy.textContent = tr("确认替换当前脚本");
+        return;
+      }
+      const source = options[Number(list.value)].script || "";
+      if (codeEditor) codeEditor.replace(source);
+      else el("source").value = source;
+      el("source").oninput();
+      reset();
+    };
+    el("scriptTarget").textContent =
+      draft.name + " · v" + draft.revision + " · " + draft.url;
+    el("scriptWarning").textContent = [
+      saved?.draft && tr("已恢复未保存的站点脚本，请先保存或放弃。"),
+      draft.bound &&
+        draft.bound !== draft.revision &&
+        tr("站点资料已变更，请重新核对脚本。") + " v" + draft.bound,
+    ]
+      .filter(Boolean)
+      .join(" ");
+    openTemplate(saved?.item ?? { script: draft.source }, draft);
+    if (saved?.flow && window.legacyFlow) {
+      el("flowMode").click();
+      visual = saved.flow;
+      el("flowMessage").value = visual.message;
+      renderSteps();
+    }
+  } catch (err) {
+    el("notice").textContent = String(err);
+  }
+}
+function openTemplate(item = {}, draft = null) {
+  scriptDraft = draft;
+  el("siteSource").hidden = !draft;
+  el("translations").hidden =
+    el("recordLab").hidden =
+    el("recordStatus").hidden =
+      !!draft;
+  for (const field of el("translations").querySelectorAll("input"))
+    field.disabled = !!draft;
+  el("sourceTitle").textContent = tr(draft ? "编辑站点脚本" : "编辑模板");
+  el("templateForm").querySelector(".primary").textContent = tr(
+    draft ? "保存站点脚本" : "保存模板",
+  );
   editingId = item.id || "";
   for (const field of Object.keys(fields))
     for (const lang of ["zh-CN", "en"])
@@ -1245,6 +1483,19 @@ el("templateForm").onsubmit = async (e) => {
   e.preventDefault();
   const item = templateValue();
   try {
+    if (scriptDraft) {
+      await invoke("catalog", {
+        op: "site_script",
+        value: {
+          row: scriptDraft.row,
+          expected: scriptDraft.version,
+          source: item.script ?? "",
+        },
+      });
+      el("templateEditor").close();
+      await refresh();
+      return;
+    }
     await invoke("catalog", { op: "template_save", value: item });
     el("templateEditor").close();
     await reloadTemplates();
@@ -1443,7 +1694,8 @@ function disposeEditor() {
 }
 el("templateEditor").onclose = () => {
   if (el("templateEditor").open) return;
-  remember("template", false);
+  remember(scriptDraft ? "siteScript" : "template", false);
+  scriptDraft = null;
   resetRecording();
   disposeEditor();
 };
@@ -1619,7 +1871,7 @@ function renderSteps() {
     });
     if (["click", "fill", "waitFor"].includes(step.action))
       choose("locator", {
-        button: "按钮名称",
+        button: "按钮选择器",
         text: "精确文本",
         label: "表单标签",
         selector: "选择器",
@@ -1757,6 +2009,7 @@ el("generateGuide").onclick = async () => {
 };
 
 const intakeLabels = {
+  steps: "签到前置步骤",
   url: "公开网址",
   entry: "打开页面",
   zone: "重置时区",
@@ -1768,13 +2021,13 @@ const intakeLabels = {
   challenge: "人工验证标志",
   available: "可签到标志",
   doneToday: "今日已签标志",
-  button: "按钮名称",
+  button: "按钮选择器",
   success: "提交成功标志",
   rejected: "明确拒绝标志",
 };
 const intakeForm = el("intakeForm");
 for (const [key, label] of Object.entries(intakeLabels)) {
-  if (["url", "entry"].includes(key)) continue;
+  if (["url", "entry", "steps"].includes(key)) continue;
   const field = make(
     make(
       el(
@@ -1792,6 +2045,84 @@ for (const [key, label] of Object.entries(intakeLabels)) {
   field.maxLength = 160;
   if (key === "zone") field.placeholder = "Asia/Shanghai";
   if (key === "statusPath") field.placeholder = "/status";
+}
+const stepData = intakeForm.elements.namedItem("steps");
+function renderSiteSteps(steps) {
+  const list = el("siteStepList");
+  list.replaceChildren();
+  el("addSiteStep").disabled = steps.length >= 8;
+  const sync = () => {
+    stepData.value = steps.length ? JSON.stringify(steps) : "";
+    intakeForm.oninput();
+  };
+  steps.forEach((pair, i) => {
+    const row = make(list, "div", "", "line");
+    const op = make(row, "select", "");
+    op.setAttribute("aria-label", tr("操作") + " " + (i + 1));
+    for (const [k, label] of Object.entries({
+      click: "点击",
+      wait: "等待可见",
+      popup: "打开新标签页",
+      frame: "进入内嵌页面",
+    }))
+      op.add(new Option(tr(label), k));
+    op.value = pair[0];
+    const css = make(row, "input", "");
+    css.maxLength = 160;
+    css.placeholder = "CSS · #menu";
+    css.value = pair[1];
+    css.required = true;
+    css.oninput = op.onchange = () => {
+      steps[i] = [op.value, css.value];
+      sync();
+    };
+    const move = button(row, "↑", () => {
+      [steps[i - 1], steps[i]] = [steps[i], steps[i - 1]];
+      sync();
+      renderSiteSteps(steps);
+    });
+    move.type = "button";
+    move.disabled = i === 0;
+    button(row, tr("移除"), () => {
+      steps.splice(i, 1);
+      sync();
+      renderSiteSteps(steps);
+    }).type = "button";
+  });
+  el("addSiteStep").onclick = () => {
+    steps.push(["click", ""]);
+    sync();
+    renderSiteSteps(steps);
+  };
+}
+let reviewGeneration = 0;
+el("cancelReview").onclick = () => el("reviewPage").close();
+async function previewReview(row) {
+  const generation = ++reviewGeneration;
+  const dialog = el("reviewPage"),
+    submit = el("confirmReview"),
+    error = el("reviewError");
+  el("reviewTarget").textContent = "";
+  error.textContent = "";
+  submit.disabled = true;
+  dialog.showModal();
+  try {
+    const confirmed = await invoke("review_page", { row });
+    if (!dialog.open || generation !== reviewGeneration) return;
+    el("reviewTarget").textContent = confirmed;
+    submit.disabled = false;
+    submit.onclick = async () => {
+      submit.disabled = true;
+      try {
+        await invoke("review_page", { row, confirmed });
+        if (generation === reviewGeneration) dialog.close();
+      } catch (e) {
+        if (generation === reviewGeneration) error.textContent = String(e);
+      }
+    };
+  } catch (e) {
+    if (generation === reviewGeneration) error.textContent = String(e);
+  }
 }
 let intakeRevision = 0;
 intakeForm.oninput = () =>
@@ -1815,6 +2146,9 @@ async function editIntake(d) {
   for (const [key, val] of Object.entries(d?.site || {}))
     if (Object.hasOwn(intakeLabels, key))
       intakeForm.elements.namedItem(key).value = val;
+  stepData.value = d?.site?.steps || "";
+  el("stepsBox").open = !!stepData.value;
+  renderSiteSteps(JSON.parse(stepData.value || "[]"));
   el("intakeError").textContent = saved?.site
     ? english
       ? "Restored unsaved site details. Save or cancel before editing another site."
@@ -1866,3 +2200,507 @@ intakeForm.onsubmit = async (e) => {
     submit.disabled = false;
   }
 };
+
+async function openLive(d) {
+  const panel = el("livePanel");
+  panel.replaceChildren();
+  if (!panel.open) panel.showModal();
+  make(panel, "h2", d.name + " · v" + d.revision);
+  make(
+    panel,
+    "p",
+    [d.site.url, d.site.profile, d.site.zone, d.cron]
+      .filter(Boolean)
+      .join(" · "),
+  );
+  const close = button(panel, tr("关闭"), () => panel.close());
+  const msg = make(panel, "p", "");
+  msg.setAttribute("role", "status");
+  try {
+    const script = await invoke("site_script", { row: d.row });
+    if (!panel.open || !close.isConnected) return;
+    const prev = d.live;
+    const enabled = !!prev?.enabled,
+      paused = !!prev?.paused;
+    const allowed = d.site.entry === "readOnly" && !!d.site.profile;
+    make(
+      panel,
+      "p",
+      tr(
+        "使用独立 Edge 档案。请在新窗口手动登录，完成后关闭窗口。相同站点和档案别名共用登录状态。",
+      ),
+    );
+    const login = button(panel, tr("打开 Edge 登录"), () =>
+      busy(async () => {
+        msg.textContent = tr("等待关闭登录窗口");
+        await invoke("live_login", { row: d.row, url: d.site.url });
+        msg.textContent = tr("窗口已关闭。试运行时将检查登录状态。");
+      }),
+    );
+    const guided = !!d.demoDay && script.version === 1;
+    let editor = panel;
+    if (guided) {
+      make(panel, "p", tr("演示当天只核对结果。之后每个站点日最多提交一次。"));
+      make(
+        panel,
+        "p",
+        "POST " +
+          d.postPath +
+          " · " +
+          tr("今日已签标志") +
+          " " +
+          d.site.doneToday,
+      );
+      const times = make(panel, "small", "");
+      invoke("preview_agent", { row: d.row })
+        .then((r) => (times.textContent = [r.zone, ...r.times].join(" · ")))
+        .catch((err) => (times.textContent = String(err)));
+      editor = make(panel, "details", "");
+      make(editor, "summary", tr("查看脚本与规则"));
+    }
+    const mode = make(make(editor, "label", tr("执行方式")), "select", "");
+    mode.add(new Option(tr("点击按钮"), "click"));
+    mode.add(new Option("TypeScript", "typescript"));
+    mode.add(new Option(tr("接口签到（空 POST）"), "api"));
+    mode.add(new Option(tr("访问签到（GET）"), "get"));
+    mode.value = prev?.mode || (script.source ? "typescript" : "click");
+    const path = make(make(editor, "label", tr("同源提交路径")), "input", "");
+    path.placeholder = "/api/checkin";
+    path.value = prev?.path || d.postPath || "";
+    if (d.site.steps)
+      for (const [i, [op, selector]] of JSON.parse(d.site.steps).entries())
+        make(editor, "p", i + 1 + " · " + op + " · " + selector);
+    const signals = make(editor, "details", "");
+    make(signals, "summary", tr("核对页面选择器"));
+    make(signals, "pre", JSON.stringify(d.site, null, 2));
+    const preview = make(editor, "pre", script.source);
+    preview.style.maxHeight = "12rem";
+    preview.style.overflow = "auto";
+    const warning = make(
+      editor,
+      "p",
+      tr(
+        "脚本以本机 Node 权限运行，能访问文件和网络。仅运行你已审核且信任的代码。",
+      ),
+    );
+    const trust = make(panel, "label", "");
+    const check = make(trust, "input", "");
+    check.type = "checkbox";
+    trust.append(
+      tr(
+        guided
+          ? "我确认站点和账号正确，允许按此规则签到。"
+          : "我已核对账号选择器、只读入口和提交路径，信任所选操作，并允许真实签到。",
+      ),
+    );
+    const args = () => ({
+      row: d.row,
+      expected: script.version,
+      path: path.value.trim(),
+      mode: mode.value,
+      trial: prev?.trial ?? null,
+    });
+    const run = (op) =>
+      busy(async () => {
+        msg.textContent = tr("正在执行");
+        await change(op, args());
+        const latest = data.drafts.find((x) => x.row === d.row);
+        if (!latest) throw Error(tr("站点资料已变更，请重新核对脚本。"));
+        if (panel.open && close.isConnected) await openLive(latest);
+      });
+    const trial = button(
+      panel,
+      tr("真实试运行一次"),
+      () => run("live_trial"),
+      "primary",
+    );
+    const enable = button(panel, tr("启用定时自动签到"), () =>
+      run("live_enable"),
+    );
+    const togglePlan = button(
+      panel,
+      paused ? tr("恢复自动签到") : tr("暂停自动签到"),
+      () => run(paused ? "live_resume" : "live_pause"),
+      "primary",
+    );
+    const stop = button(panel, tr("停用自动签到"), () => run("live_stop"));
+    if (enabled || paused)
+      make(
+        panel,
+        "small",
+        tr(
+          "暂停会保留试运行结果，恢复时跳过暂停期间的任务。停用后需要重新试运行。",
+        ),
+      );
+    let pending = false;
+    async function busy(fn) {
+      if (pending) return;
+      pending = true;
+      update();
+      try {
+        await fn();
+      } catch (e) {
+        msg.textContent = String(e);
+      } finally {
+        pending = false;
+        update();
+      }
+    }
+    function update() {
+      const ts = mode.value === "typescript";
+      preview.hidden = warning.hidden = !ts;
+      mode.disabled = path.disabled = guided || enabled || paused || pending;
+      login.disabled = pending || !allowed;
+      togglePlan.hidden = stop.hidden = !enabled && !paused;
+      togglePlan.disabled = pending;
+      stop.disabled = pending;
+      trial.hidden = enable.hidden = trust.hidden = enabled || paused;
+      trial.disabled =
+        pending ||
+        !allowed ||
+        !check.checked ||
+        !path.value.trim() ||
+        (ts && (!script.source || script.bound !== d.revision));
+      enable.disabled =
+        trial.disabled ||
+        !prev?.passed ||
+        !d.cron ||
+        prev.mode !== mode.value ||
+        prev.path !== path.value.trim() ||
+        prev.expected !== script.version;
+    }
+    mode.onchange = path.oninput = () => {
+      check.checked = false;
+      update();
+    };
+    check.onchange = update;
+    msg.textContent = !allowed
+      ? tr("请先填写档案别名并确认入口只读。")
+      : paused
+        ? tr("自动签到已暂停")
+        : enabled
+          ? tr("自动签到已启用")
+          : prev
+            ? tr("试运行结果") + " · " + (codes[prev.code] || prev.code)
+            : tr("请先试运行，再启用计划。");
+    if (prev)
+      button(panel, tr("查看诊断"), () => {
+        panel.close();
+        showAttempts("web/" + d.name);
+      });
+    update();
+  } catch (e) {
+    msg.textContent = String(e);
+  }
+}
+
+el("agentGuide").onclick = async () => {
+  el("agentSetup").showModal();
+  el("agentPrompt").value = tr(
+    "请给 Site Runner 添加 [网址] 的每日签到。先读 contract.guidedCheckin，引导我演示一次，观察前后状态并用 propose_checkin 提交草稿。不要替我重复签到或索取凭据。",
+  );
+  try {
+    const { executable, userData } = await invoke("automation_paths");
+    el("agentConfig").value = JSON.stringify(
+      {
+        mcpServers: {
+          "site-runner": { command: executable, args: ["mcp", userData] },
+        },
+      },
+      null,
+      2,
+    );
+  } catch (e) {
+    el("agentConfig").value = String(e);
+  }
+};
+for (const id of ["agentPrompt", "agentConfig"])
+  el(id).onclick = () => el(id).select();
+el("agentClose").onclick = () => el("agentSetup").close();
+
+el("accountManager").onclick = () => {
+  const dialog = el("accounts");
+  dialog.replaceChildren();
+  make(dialog, "h2", tr("浏览器档案"));
+  button(dialog, tr("关闭"), () => dialog.close());
+  make(
+    dialog,
+    "p",
+    tr(
+      "相同来源和别名共享 Edge 登录状态。检查登录只访问只读页面，不执行签到脚本。",
+    ),
+  );
+  const groups = new Map();
+  for (const d of data.drafts.filter(
+    (d) =>
+      d.target === "site" && d.site?.profile && d.site.entry === "readOnly",
+  )) {
+    const key = new URL(d.site.url).origin + " · " + d.site.profile;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(d);
+  }
+  if (!groups.size) make(dialog, "p", tr("请先录入只读网址和档案别名。"));
+  for (const [key, items] of groups) {
+    const box = make(dialog, "section", "", "line");
+    make(box, "h3", key);
+    const selector = make(box, "select", "");
+    items.forEach((d, i) => selector.add(new Option(d.name, String(i))));
+    const entry = make(box, "p", "");
+    const status = make(box, "p", "");
+    status.setAttribute("role", "status");
+    const current = () => items[Number(selector.value)];
+    selector.onchange = () => {
+      const d = current();
+      entry.textContent = d.site.statusPath
+        ? new URL(d.site.statusPath, d.site.url).href
+        : d.site.url;
+      status.textContent = "";
+    };
+    selector.onchange();
+    async function act(kind) {
+      const d = current();
+      const args = { row: d.row, url: d.site.url };
+      const controls = box.querySelectorAll("button,select");
+      controls.forEach((b) => (b.disabled = true));
+      try {
+        status.textContent = tr("正在执行");
+        if (kind === "login") {
+          status.textContent = tr("等待关闭登录窗口") + " · " + d.site.url;
+          await invoke("live_login", args);
+          status.textContent = tr("窗口已关闭，请检查登录状态。");
+        } else {
+          const result = await invoke("profile_info", {
+            ...args,
+            check: kind === "check",
+          });
+          status.textContent =
+            kind === "size"
+              ? (result.bytes / 1048576).toFixed(1) + " MiB"
+              : result.code === "SIGNED_IN"
+                ? tr("已登录，账号匹配")
+                : codes[result.code] || result.code;
+        }
+      } catch (e) {
+        status.textContent = String(e);
+      } finally {
+        controls.forEach((b) => (b.disabled = false));
+      }
+    }
+    button(box, tr("检查登录"), () => act("check"), "primary");
+    button(box, tr("打开 Edge 登录"), () => act("login"));
+    button(box, tr("查看占用"), () => act("size"));
+    button(box, tr("添加另一账号"), async () => {
+      const d = current();
+      dialog.close();
+      await editIntake({
+        cron: d.cron,
+        site: { ...d.site, profile: "", accountCheck: "" },
+      });
+      if (!intakeRevision) {
+        intakeForm.elements.profile.focus();
+        el("intakeError").textContent = tr(
+          "请设置新档案别名和账号选择器。不会复制登录状态、脚本或启用权限。",
+        );
+      }
+    });
+  }
+  dialog.showModal();
+};
+
+el("configureRoutes").onclick = () => {
+  const panel = el("channelEditor");
+  panel.replaceChildren();
+  const flags = data.channelOptions || {};
+  make(panel, "h2", tr("配置通知与日报"));
+  const form = make(panel, "form", "");
+  form.autocomplete = "off";
+  function flag(key, label) {
+    const line = make(form, "label", tr(label));
+    const field = make(line, "input", "");
+    field.type = "checkbox";
+    field.checked = flags[key] ?? true;
+    return field;
+  }
+  const desktop = flag("desktop", "桌面异常提醒"),
+    alerts = flag("alerts", "计划异常立即提醒"),
+    daily = flag("daily", "当天任务结束后向手机发送日报");
+  make(
+    form,
+    "small",
+    tr(
+      "桌面只接收异常。关闭计划异常提醒也会关闭桌面计划告警。日报包括全部成功的日期。",
+    ),
+  );
+  const fields = {};
+  for (const key of ["ntfy", "webhook"]) {
+    const group = make(form, "div", "", "line");
+    const select = make(
+      make(group, "label", key === "ntfy" ? "ntfy" : "Webhook"),
+      "select",
+      "",
+    );
+    select.add(
+      new Option(flags[key] ? tr("保留已配置渠道") : tr("未配置"), "keep"),
+    );
+    select.add(new Option(tr("设置新地址"), "replace"));
+    if (flags[key]) select.add(new Option(tr("移除渠道"), "off"));
+    const extra = make(group, "div", "");
+    const values = {};
+    for (const name of key === "ntfy" ? ["url", "topic", "token"] : ["url"]) {
+      const label =
+        name === "url"
+          ? key === "ntfy"
+            ? tr("服务根地址")
+            : tr("接收地址")
+          : name === "topic"
+            ? tr("主题")
+            : tr("令牌（可选）");
+      const input = make(make(extra, "label", label), "input", "");
+      input.type =
+        name === "token" ? "password" : name === "url" ? "url" : "text";
+      input.autocomplete = name === "token" ? "new-password" : "off";
+      input.placeholder = name === "url" ? "https://" : name;
+      input.required = name !== "token";
+      input.maxLength = name === "topic" ? 64 : 4096;
+      values[name] = input;
+    }
+    select.onchange = () => {
+      extra.hidden = select.value !== "replace";
+      for (const input of Object.values(values)) input.disabled = extra.hidden;
+    };
+    select.onchange();
+    fields[key] = () => ({
+      change: select.value,
+      ...(select.value === "replace"
+        ? Object.fromEntries(
+            Object.entries(values).map(([k, input]) => [k, input.value.trim()]),
+          )
+        : {}),
+    });
+  }
+  make(
+    form,
+    "p",
+    tr(
+      "配置保存在本机私有文件。更换地址会清除该渠道的原令牌和手动投递规则。保存后立即生效，模拟任务也会按配置投递。",
+    ),
+  );
+  const error = make(form, "p", "");
+  error.setAttribute("role", "alert");
+  const submit = make(form, "button", tr("保存并应用"), "primary");
+  button(form, tr("取消"), () => panel.close()).type = "button";
+  panel.onclose = () => panel.replaceChildren();
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    submit.disabled = true;
+    try {
+      await change("notification_settings", {
+        desktop: desktop.checked,
+        alerts: alerts.checked,
+        daily: daily.checked,
+        ntfy: fields.ntfy(),
+        webhook: fields.webhook(),
+      });
+      if (form.isConnected) panel.close();
+    } catch (err) {
+      error.textContent = String(err);
+    } finally {
+      submit.disabled = false;
+    }
+  };
+  panel.showModal();
+};
+
+function filterWeb() {
+  const query = el("webQuery").value.trim().toLowerCase(),
+    state = el("webStatus").value;
+  const rows = Array.from(el("drafts").children);
+  let visible = 0;
+  for (const item of rows) {
+    item.hidden =
+      !item.dataset.filter.includes(query) ||
+      (!!state && state !== item.dataset.state);
+    if (!item.hidden) visible++;
+  }
+  el("webCount").textContent = visible + " / " + rows.length;
+  el("webEmpty").hidden = visible > 0;
+  el("webEmpty").textContent = rows.length
+    ? tr("没有匹配的站点")
+    : tr("从录入网址开始，保存后可登录并试运行。");
+}
+el("webQuery").oninput = el("webStatus").onchange = filterWeb;
+
+let migrationKey;
+el("oldFile").oninput = () => {
+  migrationKey = null;
+  el("applyOld").hidden = true;
+  el("oldReport").textContent = "";
+};
+async function migrateLegacy(apply) {
+  const input = el("oldFile"),
+    start = el("previewOld"),
+    confirm = el("applyOld"),
+    note = el("oldReport");
+  if (!input.value.trim() || (apply && !migrationKey)) return;
+  input.disabled = start.disabled = confirm.disabled = true;
+  note.textContent = tr("正在执行");
+  try {
+    if (!apply) {
+      confirm.hidden = true;
+      const r = await invoke("migration_preview", {
+        source: input.value.trim(),
+      });
+      migrationKey = r.key;
+      note.textContent = [
+        tr("站点") + " " + r.sites,
+        tr("旧版执行记录") + " " + r.run_records,
+        r.dir,
+      ].join(" · ");
+      confirm.hidden = false;
+    } else {
+      const r = await invoke("import_legacy", { key: migrationKey });
+      confirm.hidden = true;
+      note.textContent = [
+        tr("已导入") + " " + r.imported,
+        tr("跳过重复或不支持的站点") + " " + r.skipped,
+        tr("旧版执行记录") + " " + r.records,
+        tr("备份目录") + " " + r.backup,
+      ].join(" · ");
+      await refresh();
+    }
+  } catch (e) {
+    note.textContent = String(e);
+  } finally {
+    input.disabled = start.disabled = confirm.disabled = false;
+  }
+}
+el("previewOld").onclick = () => migrateLegacy(false);
+el("applyOld").onclick = () => migrateLegacy(true);
+el("showLegacy").onclick = () => showLegacy(0);
+async function showLegacy(index) {
+  const panel = el("oldRecords");
+  panel.replaceChildren();
+  if (!panel.open) panel.showModal();
+  const close = button(panel, tr("关闭"), () => panel.close());
+  make(panel, "h2", tr("旧版执行记录"));
+  try {
+    const rows = await invoke("legacy_history", { index });
+    if (!close.isConnected) return;
+    if (!rows.length) make(panel, "p", tr("没有匹配的尝试记录"));
+    for (const r of rows)
+      make(
+        panel,
+        "p",
+        [r.started, r.name, r.status, r.outcome, r.trigger]
+          .filter(Boolean)
+          .join(" · "),
+        "line",
+      );
+    button(panel, tr("上一页"), () => showLegacy(index - 1)).disabled =
+      index === 0;
+    button(panel, tr("下一页"), () => showLegacy(index + 1)).disabled =
+      rows.length < 50;
+  } catch (e) {
+    make(panel, "p", String(e));
+  }
+}

@@ -452,7 +452,9 @@ fn copy_lab(
         )?;
         tx.execute("DELETE FROM jobs WHERE version IS NOT NULL AND state='pending' AND generation=0 AND due>?",[crate::runner::now()])?;
         tx.execute_batch(
-            "DELETE FROM permissions;
+            "DELETE FROM live_plans;
+          UPDATE versions SET ends=unixepoch() WHERE ends IS NULL AND json_extract(spec,'$.source')='real';
+          DELETE FROM permissions;
           DELETE FROM preferences WHERE name='retention';
           UPDATE jobs SET state='stopped',code='CANCELLED' WHERE state='pending';
           UPDATE deliveries SET state='cancelled' WHERE state IN ('pending','sending');
@@ -635,4 +637,184 @@ pub fn retain_backups(root: &Path, days: u32, confirm: Option<&str>) -> Result<V
     Ok(
         json!({"count":candidates.len(),"bytes":candidates.iter().map(|a|a.size).sum::<u64>(),"token":token,"expires":at+600}),
     )
+}
+
+// Use the sealed, consistent v6 copy. Never execute source scripts, transfer
+// sessions, or convert an old "success" into a confirmed check-in.
+pub fn import_sites(db: &mut Connection, file: &Path, zone: &str) -> Result<Value> {
+    use rusqlite::params;
+    let _: chrono_tz::Tz = zone.parse()?;
+    if !file.with_added_extension("sha256").is_file() {
+        return Err("缺少旧库快照校验文件".into());
+    }
+    verify(file)?;
+    let src = read(file)?;
+    src.execute_batch("PRAGMA trusted_schema=OFF;BEGIN;")?;
+    if src.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? != 6 {
+        return Err("请选择 0.4.4 数据库".into());
+    }
+    check(&src)?;
+    let daily: String = src.query_row(
+        "SELECT coalesce((SELECT value FROM settings WHERE key='dailyRunTime'),'09:00')",
+        [],
+        |r| r.get(0),
+    )?;
+    let mut sites=src.prepare("SELECT s.id,s.name,s.url,s.script,s.browser_profile_id,s.schedule_cron,f.name,f.schedule_cron,
+      CASE WHEN coalesce((SELECT value FROM settings WHERE key='dailyRunEnabled'),'true')!='false' THEN 'daily'
+      WHEN s.schedule_enabled THEN 'site' WHEN coalesce(s.schedule_mode,'inherit')!='manual' AND f.schedule_enabled THEN 'group' ELSE 'manual' END,
+      s.enabled FROM sites s LEFT JOIN site_folders f ON s.folder_id=f.id ORDER BY s.id")?;
+    let mut rows = sites.query([])?;
+    let tx = db.transaction()?;
+    let mut imported = 0;
+    let mut skipped = 0;
+    let mut records = 0;
+    let mut scripts = 0;
+    let digest = |s: &str| {
+        Sha256::digest(s.as_bytes())[..12]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    let mut history = src.prepare(
+        "SELECT started_at,finished_at,status,trigger,outcome FROM run_records WHERE site_id=?",
+    )?;
+    while let Some(r) = rows.next()? {
+        let source: String = r.get(0)?;
+        let id = format!("legacy-{}", digest(&source));
+        let profile = format!("legacy-{}", digest(&r.get::<_, String>(4)?));
+        let site =
+            json!({"url":r.get::<_,String>(2)?,"profile":profile,"zone":zone,"entry":"unknown"});
+        if crate::intake::inspect(&site).is_err()
+            || tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM drafts WHERE id=?)",
+                [&id],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            skipped += 1;
+            continue;
+        }
+        let policy: String = r.get(8)?;
+        let mut cron: String = match policy.as_str() {
+            "daily" => chrono::NaiveTime::parse_from_str(&daily, "%H:%M")
+                .map(|t| t.format("%M %H * * *").to_string())
+                .unwrap_or_default(),
+            "site" => r.get(5)?,
+            "group" => r.get(7)?,
+            _ => String::new(),
+        };
+        if cron.split_whitespace().count() != 5 || cron.parse::<croner::Cron>().is_err() {
+            cron.clear()
+        }
+        let key = format!("import-{}", digest(&source));
+        let body = json!({"id":id,"expected":0,"name":"site","version":"checkin/v2","request":key,"cron":cron,"site":site});
+        tx.execute(
+            "INSERT INTO drafts(id,revision,request,body) VALUES(?,1,?,?)",
+            params![id, key, body.to_string()],
+        )?;
+        tx.execute(
+            "INSERT INTO imported_sites VALUES(?,?,?,?)",
+            params![
+                id,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(6)?,
+                if r.get::<_, bool>(9)? {
+                    policy.as_str()
+                } else {
+                    "disabled"
+                }
+            ],
+        )?;
+        if let Some(code) = r.get::<_, Option<String>>(3)?.filter(|s| !s.is_empty()) {
+            scripts += tx.execute(
+                "INSERT INTO site_scripts(id,bound,version,source) VALUES(?,1,1,?)",
+                params![id, code],
+            )?;
+        }
+        let mut runs = history.query([source])?;
+        while let Some(run) = runs.next()? {
+            records += tx.execute(
+                "INSERT INTO imported_runs VALUES(?,?,?,?,?,?)",
+                params![
+                    id,
+                    run.get::<_, String>(0)?,
+                    run.get::<_, String>(1)?,
+                    run.get::<_, String>(2)?,
+                    run.get::<_, String>(3)?,
+                    run.get::<_, Option<String>>(4)?
+                ],
+            )?;
+        }
+        imported += 1;
+    }
+    tx.commit()?;
+    Ok(
+        json!({"imported":imported,"skipped":skipped,"records":records,"scripts":scripts,"enabled":0}),
+    )
+}
+
+pub fn import_desktop(db: &mut Connection, root: &Path, key: &str) -> Result<Value> {
+    if key.len() != 32 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("无效的预览编号".into());
+    }
+    let dir = root.join(format!("migration-{key}"));
+    if !dir.symlink_metadata()?.is_dir() {
+        return Err("无效的迁移目录".into());
+    }
+    let nonce: String = db.query_row("SELECT hex(randomblob(12))", [], |r| r.get(0))?;
+    let backup = dir.join(format!("lab-{nonce}"));
+    snapshot_lab(&root.join("runner.sqlite"), &backup, false)?;
+    let mut report = import_sites(
+        db,
+        &dir.join("before.sqlite"),
+        &iana_time_zone::get_timezone()?,
+    )?;
+    report["backup"] = json!(backup);
+    Ok(report)
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+    #[test]
+    fn desktop_restore_point_and_repeat_import() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("site-import-{}", std::process::id()));
+        let key = "abcdef0123456789abcdef0123456789";
+        let dir = root.join(format!("migration-{key}"));
+        fs::create_dir(&root)?;
+        fs::create_dir(&dir)?;
+        let path = dir.join("before.sqlite");
+        let source = Connection::open(&path)?;
+        source.execute_batch("PRAGMA user_version=6;
+ CREATE TABLE settings(key,value);
+ CREATE TABLE site_folders(id,name,schedule_cron,schedule_enabled);
+ CREATE TABLE sites(id,name,url,script,browser_profile_id,schedule_cron,schedule_enabled,schedule_mode,enabled,folder_id);
+ CREATE TABLE run_records(site_id,started_at,finished_at,status,trigger,outcome);
+ INSERT INTO sites VALUES('a','Test','https://example.invalid/','test','x','',0,'manual',1,NULL),('b','B','https://example.invalid/?token=secret',NULL,'x','',0,'manual',1,NULL);")?;
+        drop(source);
+        seal(&path)?;
+        let mut db = Connection::open(root.join("runner.sqlite"))?;
+        init(&db)?;
+        let first = import_desktop(&mut db, &root, key)?;
+        assert_eq!(first["imported"], 1);
+        assert_eq!(first["skipped"], 1);
+        let desktop = crate::dashboard::desktop_snapshot(&db)?;
+        assert_eq!(desktop["drafts"][0]["legacy"]["label"], "Test");
+        assert!(crate::dashboard::snapshot(&db)?["drafts"][0]["legacy"].is_null());
+        let backup = Path::new(first["backup"].as_str().unwrap()).join("snapshot.sqlite");
+        verify(&backup)?;
+        assert_eq!(
+            read(&backup)?.query_row("SELECT count(*) FROM drafts", [], |r| r.get::<_, i64>(0))?,
+            0
+        );
+        assert_eq!(import_desktop(&mut db, &root, key)?["imported"], 0);
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM drafts", [], |r| r.get::<_, i64>(0))?,
+            1
+        );
+        assert!(import_desktop(&mut db, &root, "../other").is_err());
+        drop(db);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
 }

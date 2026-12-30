@@ -74,6 +74,36 @@ test("shadow a synthetic v6 WAL database and restore with automation paused", (t
       .n,
     0,
   );
+  const stage = join(root, "converted");
+  const imported = ctl("stage-sites", join(dir, "before.sqlite"), stage);
+  assert.equal(imported.status, 0, imported.stderr);
+  assert.deepEqual(JSON.parse(imported.stdout), {
+    imported: 1,
+    skipped: 0,
+    scripts: 1,
+    records: 1,
+    enabled: 0,
+  });
+  assert.doesNotMatch(imported.stdout, /fixture|secret/);
+  const converted = new DatabaseSync(join(stage, "runner.sqlite"));
+  assert.equal(
+    converted.prepare("select source from site_scripts").get().source,
+    "fixture script",
+  );
+  assert.equal(
+    converted.prepare("select count(*) n from live_plans").get().n,
+    0,
+  );
+  assert.equal(converted.prepare("select count(*) n from actions").get().n, 0);
+  assert.equal(
+    converted.prepare("select status from imported_runs").get().status,
+    "success",
+  );
+  assert.equal(
+    converted.prepare("select stage from drafts").get().stage,
+    "disabled",
+  );
+  converted.close();
   legacy.close();
   const db = new DatabaseSync(join(dir, "runner.sqlite"));
   assert.equal(

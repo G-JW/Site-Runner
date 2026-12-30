@@ -34,81 +34,104 @@
       <section id="summary" aria-live="polite"></section>
     </div>
     <section id="plans" class="panel" hidden>
-      <h2>模拟自动化</h2>
-      <p>
-        在本机测试已签到、可签到和登录失效三种状态。测试使用独立档案，不会访问真实站点。
-      </p>
       <div class="row">
-        <button class="primary" id="once">5 秒后运行一次</button>
+        <h2>签到站点</h2>
+        <button class="primary" id="newSiteDraft">录入网址</button
+        ><button id="accountManager">浏览器档案</button
+        ><button id="library">脚本模板</button
+        ><button id="agentGuide">交给 Agent 添加</button>
       </div>
-      <hr />
-      <h3>每日模拟计划</h3>
-      <div class="row">
-        <input type="time" id="time" required /><button id="save">
-          启用并保存</button
-        ><button id="pause">关闭每日计划</button>
-      </div>
-      <label
-        ><input
-          id="catchUp"
-          type="checkbox"
-          checked
-        />当天错过每日计划时补跑（跨业务日不补签）</label
-      >
-      <p id="planStatus"></p>
-      <button id="suspend">暂停全部自动计划</button>
-      <p id="pauseInfo"></p>
-      <hr />
-      <div class="row">
-        <h2>任务</h2>
-        <button id="new">新建任务</button><button id="library">脚本模板</button
-        ><button id="rules">规则导入导出</button>
-      </div>
-      <p>
+      <div class="row" id="siteSearch">
         <input
-          id="query"
-          placeholder="搜索名称或分组"
-          aria-label="搜索名称或分组"
-        />
-      </p>
-      <div class="row batches">
-        <select id="batchFolder" aria-label="批次分组"></select>
-        <button id="runVisible">运行筛选中的启用项</button
-        ><button id="runAll">运行全部启用项</button>
-      </div>
-      <label>最大并发数<select id="concurrency"></select></label>
-      <small>同一档案按顺序执行。不同浏览器或不同类型的任务分组运行。</small>
-      <div id="batchProgress" aria-live="polite"></div>
-      <div class="row" id="moveBar" hidden>
-        <button id="runPicked">运行所选</button>
-        <input
-          id="destination"
-          placeholder="目标分组，留空移至未分类"
-          aria-label="目标分组"
-        /><button id="moveSites"></button
-        ><button id="clearSelection">取消选择</button>
-      </div>
-      <div id="sites"></div>
-      <details>
-        <summary>分组计划</summary>
-        <p>仅对选择继承计划的任务生效。留空 Cron 关闭分组计划。</p>
-        <input id="folder" placeholder="分组名称" /><input
-          id="expression"
-          placeholder="0 9 * * *"
-        /><button id="setFolder">保存分组计划</button>
-      </details>
-      <hr />
-      <div class="row">
-        <h3>站点与 Agent 草稿</h3>
-        <button id="newSiteDraft">录入网址</button>
+          type="search"
+          id="webQuery"
+          placeholder="搜索站点、网址或档案"
+          aria-label="搜索站点、网址或档案"
+        /><select id="webStatus" aria-label="计划状态">
+          <option value="">全部状态</option>
+          <option value="enabled">已启用</option>
+          <option value="paused">已暂停</option>
+          <option value="off">已停用</option></select
+        ><small id="webCount"></small>
       </div>
       <div id="drafts"></div>
+      <p id="webEmpty"></p>
+      <hr />
+      <button id="suspend">暂停全部自动计划</button>
+      <p id="pauseInfo"></p>
+      <details id="simTools">
+        <summary>模拟任务与测试工具</summary>
+        <div id="simDrafts"></div>
+        <h2>模拟自动化</h2>
+        <p>
+          在本机测试已签到、可签到和登录失效三种状态。测试使用独立档案，不会访问真实站点。
+        </p>
+        <div class="row">
+          <button class="primary" id="once">5 秒后运行一次</button>
+        </div>
+        <hr />
+        <h3>每日模拟计划</h3>
+        <div class="row">
+          <input type="time" id="time" required /><button id="save">
+            启用并保存</button
+          ><button id="pause">关闭每日计划</button>
+        </div>
+        <label
+          ><input
+            id="catchUp"
+            type="checkbox"
+            checked
+          />当天错过每日计划时补跑（跨业务日不补签）</label
+        >
+        <p id="planStatus"></p>
+        <hr />
+        <div class="row">
+          <h2>任务</h2>
+          <button id="new">新建任务</button
+          ><button id="rules">规则导入导出</button>
+        </div>
+        <p>
+          <input
+            id="query"
+            placeholder="搜索名称或分组"
+            aria-label="搜索名称或分组"
+          />
+        </p>
+        <div class="row batches">
+          <select id="batchFolder" aria-label="批次分组"></select>
+          <button id="runVisible">运行筛选中的启用项</button
+          ><button id="runAll">运行全部启用项</button>
+        </div>
+        <label>最大并发数<select id="concurrency"></select></label>
+        <small>同一档案按顺序执行。不同浏览器或不同类型的任务分组运行。</small>
+        <div id="batchProgress" aria-live="polite"></div>
+        <div class="row" id="moveBar" hidden>
+          <button id="runPicked">运行所选</button>
+          <input
+            id="destination"
+            placeholder="目标分组，留空移至未分类"
+            aria-label="目标分组"
+          /><button id="moveSites"></button
+          ><button id="clearSelection">取消选择</button>
+        </div>
+        <div id="sites"></div>
+        <details>
+          <summary>分组计划</summary>
+          <p>仅对选择继承计划的任务生效。留空 Cron 关闭分组计划。</p>
+          <input id="folder" placeholder="分组名称" /><input
+            id="expression"
+            placeholder="0 9 * * *"
+          /><button id="setFolder">保存分组计划</button>
+        </details>
+        <hr />
+      </details>
     </section>
     <section id="log" class="panel" hidden>
       <h2 id="noticeHeading">模拟通知</h2>
       <div id="messages"></div>
       <hr />
       <h2>尝试历史</h2>
+      <button id="showLegacy">旧版执行记录</button>
       <p class="row">
         <input type="date" id="filterDay" aria-label="归属日期" /><select
           id="filterSite"
@@ -182,12 +205,14 @@
       <p role="status" id="browserResult"></p>
       <hr />
       <h3>通知</h3>
+      <button id="configureRoutes">配置通知与日报</button>
       <p id="routeInfo"></p>
       <div id="testRoutes" class="row"></div>
       <hr />
       <h3>本机 Agent 接入</h3>
       <p>
-        默认关闭草稿写入。授权后可提交禁用草稿和查询模拟试运行报告。试运行与启用分别需要在自动化页确认。
+        授权后 Agent
+        可以提交停用的签到草稿、生成受限脚本和查询试运行结果。试运行与启用分别需要在自动化页确认。
       </p>
       <div id="permissions"></div>
       <p>
@@ -197,6 +222,25 @@
       <details>
         <summary>最近 20 次接口权限检查</summary>
         <div id="audit"></div>
+      </details>
+      <hr />
+      <details id="legacyMigration">
+        <summary>从 0.4.4 迁移</summary>
+        <p>
+          输入你自己的旧版 SQLite
+          数据库完整路径。预览会在本机创建私有快照，含旧脚本和渠道配置，请勿分享。不会改动旧库。
+        </p>
+        <input
+          id="oldFile"
+          placeholder="/path/to/legacy.sqlite"
+          autocomplete="off"
+        /><button id="previewOld">创建快照并预览</button>
+        <p id="oldReport" role="status"></p>
+        <p>
+          导入前自动备份当前库。支持的 HTTPS
+          站点和脚本将作为停用草稿导入，时间按本机时区预填。旧记录单独保存。登录状态和通知渠道不会自动启用。
+        </p>
+        <button id="applyOld" class="primary" hidden>确认导入停用草稿</button>
       </details>
       <hr />
       <h3>本地历史</h3>
@@ -242,7 +286,7 @@
       <hr />
       <button id="quit">退出程序</button>
     </section>
-    <footer id="foot">本地验证 · 仅模拟站点和通知</footer>
+    <footer id="foot">本地验证 · 模拟通知</footer>
   </main>
   <dialog id="editor">
     <form id="siteForm">
@@ -318,6 +362,38 @@
       </div>
     </form>
   </dialog>
+  <dialog id="reviewPage">
+    <h2>在 Edge 中核对页面</h2>
+    <p id="reviewTarget" style="overflow-wrap: anywhere" dir="ltr"></p>
+    <p>
+      将使用 Edge
+      当前的登录状态。请确认访问此地址不会提交操作。应用不会读取页面、点击按钮或将任务记为完成。
+    </p>
+    <p id="reviewError" role="alert"></p>
+    <button id="confirmReview" class="primary">确认只读并打开</button>
+    <button id="cancelReview">取消</button>
+  </dialog>
+  <dialog id="agentSetup">
+    <h2>交给 Agent 添加</h2>
+    <p>
+      把下面这句话发给已接入的 Agent。你只需在浏览器里登录并演示一次，Agent
+      会整理规则并提交草稿。
+    </p>
+    <textarea id="agentPrompt" readonly rows="5"></textarea>
+    <details>
+      <summary>首次连接 Agent</summary>
+      <p>
+        将下方配置加入支持浏览器操作的 MCP
+        客户端。在设置中核对配对码并授权。登录时请自行输入凭据。
+      </p>
+      <textarea id="agentConfig" readonly rows="8"></textarea>
+    </details>
+    <button id="agentClose">关闭</button>
+  </dialog>
+  <dialog id="oldRecords"></dialog>
+  <dialog id="channelEditor"></dialog>
+  <dialog id="accounts"></dialog>
+  <dialog id="livePanel"></dialog>
   <dialog id="intake">
     <form id="intakeForm">
       <h2>站点资料</h2>
@@ -352,7 +428,21 @@
       /></label>
       <details>
         <summary>页面判断依据</summary>
+        <p>
+          以下各项请填写 CSS 选择器，例如
+          #checkin。账号选择器应唯一匹配预期账号，今日已签可用 {day}
+          代入站点日期。
+        </p>
         <div id="siteSignals"></div>
+      </details>
+      <details id="stepsBox">
+        <summary>签到前置步骤</summary>
+        <p>
+          仅添加不会提交的操作。每页都需能识别账号，最后的签到按钮单独填写。请同时填写独立核对路径。
+        </p>
+        <input type="hidden" name="steps" />
+        <div id="siteStepList"></div>
+        <button type="button" id="addSiteStep">添加步骤</button>
       </details>
       <p id="intakeError" role="alert"></p>
       <button class="primary">保存禁用草稿</button
@@ -393,7 +483,14 @@
   </dialog>
   <dialog id="templateEditor">
     <form id="templateForm">
-      <h2>编辑模板</h2>
+      <h2 id="sourceTitle">编辑模板</h2>
+      <section id="siteSource" hidden>
+        <p id="scriptTarget" dir="ltr" style="overflow-wrap: anywhere"></p>
+        <small>保存脚本会停用原计划。请勿写入密码或令牌。</small>
+        <p id="scriptWarning" role="alert"></p>
+        <select id="scriptTemplates" aria-label="脚本模板"></select>
+        <button type="button" id="copyScript">复制模板到脚本</button>
+      </section>
       <div id="translations"></div>
       <div class="row">
         <button type="button" id="flowMode">可视化步骤</button

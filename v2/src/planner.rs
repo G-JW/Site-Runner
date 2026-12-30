@@ -93,15 +93,14 @@ pub fn expand(db: &Connection, now: i64) -> Result<()> {
                 } else {
                     due + 59
                 };
-                insert(
-                    &tx,
-                    &t,
-                    &wall.date().to_string(),
-                    due,
-                    cutoff,
-                    Some(id),
-                    &wall.to_string(),
-                )?;
+                // Calendar and reports follow the desktop day. The check-in
+                // ledger independently derives the site's business day from due.
+                let day = if t.source == "real" {
+                    crate::dashboard::day(due)
+                } else {
+                    wall.date().to_string()
+                };
+                insert(&tx, &t, &day, due, cutoff, Some(id), &wall.to_string())?;
             }
             tx.execute(
                 "UPDATE versions SET cursor=? WHERE id=?",

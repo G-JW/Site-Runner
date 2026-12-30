@@ -6,6 +6,7 @@ pub mod engine;
 pub mod history;
 pub mod intake;
 pub mod ledger;
+pub mod live;
 pub mod mailbox;
 pub mod manual;
 pub mod migration;

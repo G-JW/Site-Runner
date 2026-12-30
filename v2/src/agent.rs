@@ -13,6 +13,10 @@ struct Draft {
     cron: String,
     #[serde(default)]
     site: Option<Value>,
+    #[serde(default, rename = "postPath")]
+    post_path: Option<String>,
+    #[serde(default, rename = "demoDay")]
+    demo_day: Option<String>,
 }
 fn identifier(s: &str) -> bool {
     !s.is_empty()
@@ -26,6 +30,7 @@ pub fn call(db: &mut Connection, request: &Value) -> Result<Value> {
         Some("contract") => {
             let mut contract: Value = serde_json::from_str(include_str!("../contract.json"))?;
             contract["siteIntake"] = json!({"name":"site","scope":"offline-only","executable":false,"schema":crate::intake::schema()});
+            contract["guidedCheckin"] = json!({"tool":"propose_checkin","instructions":include_str!("../agent-guide.md"),"activation":"desktop-only"});
             Ok(contract)
         }
         Some("trial_report") => {
@@ -37,12 +42,13 @@ pub fn call(db: &mut Connection, request: &Value) -> Result<Value> {
                 .as_str()
                 .filter(|s| identifier(s))
                 .ok_or("missing id")?;
-            let raw:String=db.query_row("SELECT json_object('revision',d.revision,'stage',d.stage,'result',j.code,'state',j.state,'writes',(SELECT sum(writes) FROM attempts WHERE job=j.id),'target',CASE WHEN json_extract(d.body,'$.name')='site' THEN 'site' ELSE 'loopback' END)
-             FROM drafts d LEFT JOIN jobs j ON j.task='trial-'||d.rowid AND json_extract(j.spec,'$.source')='trial'
+            let raw:String=db.query_row("SELECT json_object('revision',d.revision,'stage',CASE WHEN l.enabled=1 THEN 'active' WHEN l.enabled=2 THEN 'paused' ELSE d.stage END,'result',j.code,'state',j.state,'writes',(SELECT sum(writes) FROM attempts WHERE job=j.id),'target',CASE WHEN json_extract(d.body,'$.name')='site' THEN 'site' ELSE 'loopback' END)
+             FROM drafts d LEFT JOIN live_plans l ON l.draft=d.rowid LEFT JOIN jobs j ON (j.id=l.trial OR j.task='trial-'||d.rowid) AND json_extract(j.spec,'$.source')='trial'
              WHERE d.request=? AND d.id=? ORDER BY j.id DESC LIMIT 1",params![key,id],|r|r.get(0)).optional()?.ok_or("draft unavailable")?;
             Ok(serde_json::from_str(&raw)?)
         }
-        Some("validate") | Some("save_draft") => {
+        Some("validate") | Some("save_draft") | Some("propose_checkin") => {
+            let guided = request["name"] == "propose_checkin";
             let d: Draft = serde_json::from_value(args.clone()).map_err(|_| "invalid fields")?;
             if !identifier(&d.id)
                 || !identifier(&d.request)
@@ -58,6 +64,32 @@ pub fn call(db: &mut Connection, request: &Value) -> Result<Value> {
                 return Err("invalid contract".into());
             }
             let gaps = d.site.as_ref().map(crate::intake::inspect).transpose()?;
+            if guided {
+                let site = d.site.as_ref().ok_or("site required")?;
+                if site.get("steps").is_some()
+                    || d.expected != 0
+                    || d.cron.is_empty()
+                    || site["entry"] != "readOnly"
+                {
+                    return Err("new site with read-only entry and cron required".into());
+                }
+                let missing: Vec<_> = gaps
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .copied()
+                    .filter(|k| !matches!(*k, "success" | "rejected"))
+                    .collect();
+                if !missing.is_empty() {
+                    return Err(format!("missing evidence: {}", missing.join(", ")).into());
+                }
+                crate::live::validate_path(
+                    &url::Url::parse(site["url"].as_str().ok_or("url required")?)?,
+                    d.post_path.as_deref().ok_or("postPath required")?,
+                )?;
+            } else if args.get("postPath").is_some() || args.get("demoDay").is_some() {
+                return Err("use propose_checkin".into());
+            }
             if request["name"] == "validate" {
                 if let Some(missing) = gaps {
                     return Ok(
@@ -80,6 +112,20 @@ pub fn call(db: &mut Connection, request: &Value) -> Result<Value> {
                     return Err("idempotency conflict".into());
                 }
             } else {
+                if guided {
+                    let site = d.site.as_ref().ok_or("site required")?;
+                    let date = d.demo_day.as_deref().ok_or("demoDay required")?;
+                    let day = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")?;
+                    let zone = site["zone"]
+                        .as_str()
+                        .ok_or("zone required")?
+                        .parse::<chrono_tz::Tz>()?;
+                    if day.to_string() != date
+                        || day != chrono::Utc::now().with_timezone(&zone).date_naive()
+                    {
+                        return Err("demoDay must match the current site day".into());
+                    }
+                }
                 let revision: i64 = tx.query_row(
                     "SELECT coalesce(max(revision),0) FROM drafts WHERE id=?",
                     [&d.id],
@@ -94,12 +140,26 @@ pub fn call(db: &mut Connection, request: &Value) -> Result<Value> {
                 if revision != d.expected {
                     return Err(format!("revision conflict, current={revision}").into());
                 }
+                if d.site.is_some() {
+                    crate::live::invalidate(&tx, &d.id)?;
+                }
                 tx.execute(
                     "INSERT INTO drafts(id,revision,request,body) VALUES(?,?,?,?)",
                     params![d.id, revision + 1, d.request, body],
                 )?;
+                if guided {
+                    tx.execute(
+                        "INSERT INTO site_scripts(id,bound,version,source) VALUES(?,1,1,?)",
+                        params![d.id, GUIDED_SOURCE],
+                    )?;
+                }
             }
             tx.commit()?;
+            if guided {
+                return Ok(
+                    json!({"id":d.id,"revision":1,"enabled":false,"generated":"clickOnce","next":"desktop_review","demoDay":d.demo_day}),
+                );
+            }
             let mut reply = json!({"id":d.id,"revision":d.expected+1,"enabled":false});
             if let Some(missing) = gaps {
                 reply["missing"] = json!(missing);
@@ -123,7 +183,17 @@ pub fn dispatch(db: &mut Connection, req: &Value, mcp: bool) -> Option<Value> {
         Some("tools/list") => {
             let mut schema = json!({"type":"object","properties":{"version":{"const":"checkin/v2"},"id":{"type":"string"},"request":{"type":"string"},"name":{"enum":["done","ready","login","site"]},"expected":{"type":"integer","minimum":0},"cron":{"type":"string"}},"required":["version","id","request","name","expected","cron"],"additionalProperties":false});
             schema["properties"]["site"] = crate::intake::schema();
-            json!({"tools":[{"name":"contract","description":"Read restricted actions","inputSchema":{"type":"object"}},{"name":"trial_report","description":"Read the latest local trial by draft and request ID","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"request":{"type":"string"}},"required":["id","request"],"additionalProperties":false}},{"name":"validate","description":"Validate a simulation or offline site description","inputSchema":schema},{"name":"save_draft","description":"Save a disabled simulation or non-executable site description","inputSchema":schema}]})
+            let mut proposal = schema.clone();
+            proposal["properties"]["name"] = json!({"const":"site"});
+            proposal["properties"]["expected"] = json!({"const":0});
+            proposal["properties"]["postPath"] =
+                json!({"type":"string","description":"Same-origin POST pathname without query"});
+            proposal["properties"]["demoDay"] = json!({"type":"string","format":"date"});
+            proposal["required"] = json!([
+                "id", "request", "name", "version", "expected", "cron", "site", "postPath",
+                "demoDay"
+            ]);
+            json!({"tools":[{"name":"propose_checkin","description":"Guide the user through one check-in using your browser tools. Read contract.guidedCheckin first. Install a disabled clickOnce script and schedule for desktop review.","inputSchema":proposal},{"name":"contract","description":"Read restricted actions","inputSchema":{"type":"object"}},{"name":"trial_report","description":"Read the latest local trial by draft and request ID","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"request":{"type":"string"}},"required":["id","request"],"additionalProperties":false}},{"name":"validate","description":"Validate a simulation or offline site description","inputSchema":schema},{"name":"save_draft","description":"Save a disabled simulation or non-executable site description","inputSchema":schema}]})
         }
         Some("tools/call") => match call(db, &req["params"]) {
             Ok(v) => json!({"content":[{"type":"text","text":v.to_string()}]}),
@@ -338,10 +408,11 @@ pub fn serve_session(
         Some("contract") => "contract",
         Some("validate") => "validate",
         Some("save_draft") => "save_draft",
+        Some("propose_checkin") => "propose_checkin",
         Some("trial_report") => "trial_report",
         _ => "other",
     };
-    let allowed = !matches!(op, "save_draft" | "trial_report")
+    let allowed = !matches!(op, "save_draft" | "trial_report" | "propose_checkin")
         || client != "unpaired"
             && db
                 .query_row(
@@ -365,7 +436,11 @@ pub fn serve_session(
     }
     let mut reply = dispatch(db, req, mcp)?;
     if mcp && client != "unpaired" && req["method"] == "initialize" {
-        reply["result"]["instructions"]=json!(format!("Pair {label} in Site Runner Lab settings within 10 minutes for disabled drafts and trial reports."));
+        reply["result"]["instructions"]=json!(format!("Pair {label} in Site Runner Lab settings within 10 minutes for disabled drafts and trial reports. For new check-ins read contract.guidedCheckin and guide one demonstration before propose_checkin."));
     }
     Some(reply)
 }
+
+const GUIDED_SOURCE: &str = r#"export default async function run({ page, config }) {
+  await page.locator("css=" + config.button).click();
+}"#;

@@ -88,24 +88,95 @@ fn rows(db: &Connection, sql: &str) -> Result<Value> {
     let s: String = db.query_row(sql, [], |r| r.get(0))?;
     Ok(serde_json::from_str(&s)?)
 }
-pub fn snapshot(db: &Connection) -> Result<Value> {
+pub fn calendar(db: &Connection, selected: &str) -> Result<Value> {
+    use chrono::{Datelike, NaiveDate};
+    let date = NaiveDate::parse_from_str(selected, "%Y-%m-%d")?;
+    if selected != date.to_string() || !(1..=9999).contains(&date.year()) {
+        return Err("日期无效".into());
+    }
+    let month = date.format("%Y-%m").to_string();
+    let start = format!("{month}-01");
+    let end = format!("{month}-31");
+    let tx = db.unchecked_transaction()?;
     let mut days = serde_json::Map::new();
-    for d in db
+    for row in tx.prepare("SELECT DISTINCT day FROM jobs WHERE day BETWEEN ? AND ? AND json_extract(spec,'$.source') NOT IN ('trial','manual')")?.query_map(params![start,end],|r|r.get::<_,String>(0))? {
+        let key=row?;
+        days.insert(key.clone(),summary(&tx,&key)?);
+    }
+    let incomplete = if tx.table_exists(None, "run_records")? {
+        let raw:String=tx.query_row("SELECT json_group_array(DISTINCT date(started_at,'localtime')) FROM run_records WHERE date(started_at,'localtime') BETWEEN ? AND ?",params![start,end],|r|r.get(0))?;
+        serde_json::from_str(&raw)?
+    } else {
+        json!([])
+    };
+    let jobs = details(&tx, selected)?;
+    tx.commit()?;
+    Ok(json!({"days":days,"jobs":jobs,"incomplete":incomplete}))
+}
+
+pub fn snapshot(db: &Connection) -> Result<Value> {
+    snapshot_for(db, false)
+}
+pub fn desktop_snapshot(db: &Connection) -> Result<Value> {
+    snapshot_for(db, true)
+}
+fn snapshot_for(db: &Connection, desktop: bool) -> Result<Value> {
+    let today = day(now());
+    let mut days = serde_json::Map::new();
+    if desktop {
+        let today_summary = summary(db, &today)?;
+        if today_summary["total"] != 0 {
+            days.insert(today.clone(), today_summary);
+        }
+    } else {
+        for d in db
         .prepare("SELECT DISTINCT day FROM jobs WHERE json_extract(spec,'$.source') NOT IN ('trial','manual') ORDER BY day DESC LIMIT 366")?
         .query_map([], |r| r.get::<_, String>(0))?
     {
         let d = d?;
         days.insert(d.clone(), summary(db, &d)?);
     }
-    let incomplete = if db.table_exists(None, "run_records")? {
+    }
+    let incomplete = if !desktop && db.table_exists(None, "run_records")? {
         rows(db,"SELECT json_group_array(d) FROM (SELECT DISTINCT date(started_at,'localtime') d FROM run_records WHERE date(started_at,'localtime') IS NOT NULL ORDER BY d DESC LIMIT 366)")?
     } else {
         json!([])
     };
-    let mut drafts=rows(db,"SELECT json_group_array(json_object('row',rowid,'name',id,'revision',revision,'stage',stage,'cron',json_extract(body,'$.cron'),'target',json_extract(body,'$.name'),'site',json_extract(body,'$.site'))) FROM drafts d WHERE revision=(SELECT max(revision) FROM drafts WHERE id=d.id) OR stage='active'")?;
+    let mut drafts=rows(db,"SELECT json_group_array(json_object('row',rowid,'name',id,'revision',revision,'stage',stage,'cron',json_extract(body,'$.cron'),'target',json_extract(body,'$.name'),'postPath',json_extract(body,'$.postPath'),'demoDay',json_extract(body,'$.demoDay'),'site',json_extract(body,'$.site'))) FROM drafts d WHERE revision=(SELECT max(revision) FROM drafts WHERE id=d.id) OR stage='active'")?;
 
+    // Load optional desktop metadata in one pass, not two queries per site.
+    let mut meta = std::collections::HashMap::new();
+    if desktop {
+        let mut stmt = db.prepare(
+            "SELECT d.rowid,i.label,i.folder,i.original_policy,l.details
+            FROM drafts d LEFT JOIN imported_sites i ON i.id=d.id
+            LEFT JOIN live_overview l ON l.draft=d.rowid
+            WHERE d.revision=(SELECT max(revision) FROM drafts WHERE id=d.id)",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            let label = r
+                .get::<_, Option<String>>(1)?
+                .map(|name| (name, r.get::<_, Option<String>>(2), r.get::<_, String>(3)));
+            let legacy = if let Some((name, folder, policy)) = label {
+                json!({"label":name,"folder":folder?,"policy":policy?})
+            } else {
+                Value::Null
+            };
+            let live = r
+                .get::<_, Option<String>>(4)?
+                .map(|s| serde_json::from_str::<Value>(&s))
+                .transpose()?
+                .unwrap_or_default();
+            meta.insert(r.get::<_, i64>(0)?, (legacy, live));
+        }
+    }
     if let Some(items) = drafts.as_array_mut() {
         for item in items.iter_mut().filter(|d| d["target"] == "site") {
+            if let Some((legacy, live)) = meta.remove(&item["row"].as_i64().ok_or("missing row")?) {
+                item["legacy"] = legacy;
+                item["live"] = live;
+            }
             item["missing"] = match crate::intake::inspect(&item["site"]) {
                 Ok(fields) => json!(fields),
                 Err(_) => json!(["url"]),
@@ -141,7 +212,7 @@ pub fn snapshot(db: &Connection) -> Result<Value> {
         notices.push(json!({"attempted":r.get::<_,Option<i64>>(14)?,"mock":r.get::<_,bool>(11)?,"message":m,"state":r.get::<_,String>(5)?,"at":r.get::<_,i64>(6)?,"response":r.get::<_,Option<i64>>(7)?,"tries":r.get::<_,i64>(8)?,"next":r.get::<_,i64>(9)?,"uncertain":r.get::<_,bool>(10)?}));
     }
     Ok(
-        json!({"concurrency":crate::runner::concurrency(db)?,"retention":crate::history::retention(db)?,"manual":crate::manual::progress(db)?,"paused":planner::paused(db)?,"audit":audit,"permissions":permissions,"incomplete":incomplete,"routes":routes,"sites":crate::catalog::list(db)?,"drafts":drafts,"today":day(now()),"days":days,"notices":notices,"daily":daily(db)?}),
+        json!({"concurrency":crate::runner::concurrency(db)?,"retention":crate::history::retention(db)?,"manual":crate::manual::progress(db)?,"paused":planner::paused(db)?,"audit":audit,"permissions":permissions,"incomplete":incomplete,"routes":routes,"sites":crate::catalog::list(db)?,"drafts":drafts,"today":today,"days":days,"notices":notices,"daily":daily(db)?}),
     )
 }
 pub fn repair(db: &mut Connection, id: i64) -> Result<()> {

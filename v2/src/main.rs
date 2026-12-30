@@ -43,7 +43,9 @@ impl MenuLabels {
 enum Request {
     Language(bool),
     Schedule,
+    ImportLegacy(String, Sender<Result<Value, String>>),
     EditorProbe(bool),
+    CalendarProbe(Vec<f64>),
     TryDraft(Value, Sender<Result<Value, String>>),
     Clean(
         site_runner_lab::history::Preview,
@@ -64,7 +66,7 @@ enum Request {
     Quit,
 }
 struct Core {
-    scratch: Mutex<[Value; 2]>,
+    scratch: Mutex<[Value; 3]>,
     tx: Sender<Request>,
     recorder: site_runner_lab::runner::Recorder,
     batch: Mutex<Batch>,
@@ -75,7 +77,7 @@ struct Core {
     activity: Mutex<Value>,
     rendered: AtomicBool,
     paused_channels: bool,
-    settings: Option<channels::Settings>,
+    settings: Mutex<Option<channels::Settings>>,
     route: Mutex<Option<String>>,
 }
 fn show(app: &AppHandle) -> tauri::Result<()> {
@@ -121,8 +123,10 @@ fn status(app: AppHandle) -> Value {
     s["activity"] = core.activity.lock().unwrap().clone();
     s["route"] = json!(core.route.lock().unwrap().take());
     s["version"] = json!(site_runner_lab::update::VERSION);
-    s["simulation"] = json!(core.settings.is_none() && !core.paused_channels);
-    if let Some(settings) = &core.settings {
+    let current = core.settings.lock().unwrap();
+    s["simulation"] = json!(current.is_none() && !core.paused_channels);
+    if let Some(settings) = current.as_ref() {
+        s["channelOptions"] = channels::summary(settings);
         s["scheduledNotifications"] = json!(settings.scheduled != Some(false));
         s["manualPolicies"] =
             json!({"ntfy":settings.ntfy_manual,"webhook":settings.webhook_manual});
@@ -151,6 +155,7 @@ fn scratch(app: AppHandle, slot: String, value: Option<Value>) -> Result<Value, 
     let current = match slot.as_str() {
         "template" => &mut slots[0],
         "intake" => &mut slots[1],
+        "siteScript" => &mut slots[2],
         _ => return Err("invalid editor".into()),
     };
     match value {
@@ -192,13 +197,72 @@ fn templates(app: AppHandle) -> Result<Value, String> {
     site_runner_lab::templates::list(&db).map_err(|e| e.to_string())
 }
 #[tauri::command]
-fn day_jobs(app: AppHandle, date: String) -> Result<Value, String> {
+async fn day_jobs(app: AppHandle, date: String) -> Result<Value, String> {
     let db = Connection::open_with_flags(
         &app.state::<Core>().path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .map_err(|e| e.to_string())?;
-    details(&db, &date).map_err(|e| e.to_string())
+    calendar(&db, &date).map_err(|e| e.to_string())
+}
+#[tauri::command]
+async fn profile_info(app: AppHandle, row: i64, url: String, check: bool) -> Result<Value, String> {
+    if std::env::args().any(|s| s == "--smoke") {
+        return Err("验证模式".into());
+    }
+    let path = app.state::<Core>().path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| e.to_string())?;
+        site_runner_lab::live::profile_info(&db, row, &url, check).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn live_login(app: AppHandle, row: i64, url: String) -> Result<(), String> {
+    if std::env::args().any(|s| s == "--smoke") {
+        return Err("验证模式".into());
+    }
+    let path = app.state::<Core>().path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| e.to_string())?;
+        site_runner_lab::live::login(&db, row, &url).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+fn site_script(app: AppHandle, row: i64) -> Result<Value, String> {
+    let db = Connection::open_with_flags(
+        &app.state::<Core>().path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|e| e.to_string())?;
+    site_runner_lab::intake::script(&db, row).map_err(|e| e.to_string())
+}
+#[tauri::command]
+async fn review_page(
+    app: AppHandle,
+    row: i64,
+    confirmed: Option<String>,
+) -> Result<String, String> {
+    let path = app.state::<Core>().path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| e.to_string())?;
+        let target = site_runner_lab::intake::review_url(&db, row).map_err(|e| e.to_string())?;
+        if let Some(expected) = confirmed {
+            if expected != target || std::env::args().any(|s| s == "--smoke") {
+                return Err("无法打开该页面".to_owned());
+            }
+            site_runner_lab::runner::open_in_edge(&target).map_err(|e| e.to_string())?;
+        }
+        Ok(target)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 async fn browsers(install: bool) -> Result<Value, String> {
@@ -325,6 +389,16 @@ async fn catalog(app: AppHandle, op: String, value: Value) -> Result<(), String>
     .map_err(|e| e.to_string())?
 }
 #[tauri::command]
+fn calendar_probe(app: AppHandle, samples: Vec<f64>) -> Result<(), String> {
+    if !std::env::args().any(|s| s == "--smoke") || samples.len() > 100 {
+        return Err("calendar probe unavailable".into());
+    }
+    app.state::<Core>()
+        .tx
+        .send(Request::CalendarProbe(samples))
+        .map_err(|_| "probe disconnected".into())
+}
+#[tauri::command]
 fn action(
     app: AppHandle,
     op: String,
@@ -385,7 +459,7 @@ fn quit(app: AppHandle) {
 }
 
 fn publish(h: &AppHandle, db: &Connection, error: Option<String>) {
-    let mut data = snapshot(db).unwrap_or_else(|_| json!({"error":"无法读取数据库"}));
+    let mut data = desktop_snapshot(db).unwrap_or_else(|_| json!({"error":"无法读取数据库"}));
     if let Some(e) = error {
         data["error"] = json!(e)
     }
@@ -419,8 +493,32 @@ fn cycle(h: &AppHandle, db: &mut Connection, req: Option<Request>) -> engine::Re
         Some(Request::Receipt(job, status, retry)) => {
             notify::record(db, job, now(), status, retry)?
         }
+        Some(Request::ImportLegacy(key, reply)) => {
+            let result =
+                site_runner_lab::migration::import_desktop(db, &h.path().app_data_dir()?, &key)
+                    .map_err(|e| e.to_string());
+            publish(h, db, None);
+            let _ = reply.send(result);
+        }
         Some(Request::Edit(op, value, reply)) => {
-            let result = site_runner_lab::catalog::edit(db, &op, &value).map_err(|e| e.to_string());
+            let result = if op == "notification_settings" {
+                let core = h.state::<Core>();
+                if core.paused_channels || std::env::args().any(|s| s == "--smoke") {
+                    Err("当前无法覆盖通知配置".to_string())
+                } else {
+                    let mut slot = core.settings.lock().unwrap();
+                    channels::save(
+                        db,
+                        core.path.parent().ok_or("无效数据目录")?,
+                        slot.as_ref(),
+                        &value,
+                    )
+                    .map(|c| *slot = Some(c))
+                    .map_err(|e| e.to_string())
+                }
+            } else {
+                site_runner_lab::catalog::edit(db, &op, &value).map_err(|e| e.to_string())
+            };
             publish(h, db, None);
             let _ = reply.send(result);
         }
@@ -458,7 +556,8 @@ fn cycle(h: &AppHandle, db: &mut Connection, req: Option<Request>) -> engine::Re
     } else if manual::busy(db)? {
         manual::run_next(db, &mut h.state::<Core>().batch.lock().unwrap())?;
     }
-    if let Some(config) = &h.state::<Core>().settings {
+    let config = h.state::<Core>().settings.lock().unwrap().clone();
+    if let Some(config) = config {
         let core = h.state::<Core>();
         let mut senders = core.senders.lock().unwrap();
         senders.retain(|handle| !handle.is_finished());
@@ -571,6 +670,7 @@ fn smoke_check(
     }
     h.state::<Core>().rendered.store(false, Ordering::SeqCst);
     if !Command::new(std::env::current_exe()?)
+        .arg("--smoke")
         .arg("--reopen")
         .status()?
         .success()
@@ -617,6 +717,30 @@ fn smoke_check(
                         }
                         println!("offline editor: format and plain-text round trip passed");
                     }
+                    if std::env::args().any(|s| s == "--calendar") {
+                        db.execute_batch("WITH RECURSIVE n(x) AS (SELECT 0 UNION ALL SELECT x+1 FROM n WHERE x<99999)
+                          INSERT INTO jobs(task,spec,day,due,cutoff,logical,state,code)
+                          SELECT 'benchmark','{\"source\":\"demo\",\"profile\":\"benchmark\",\"activity\":\"local\"}',date('2000-01-01','+'||(x/25)||' days'),x,x+100,x,'done','ALREADY_DONE' FROM n;")?;
+                        w.eval(include_str!("../calendar-probe.js"))?;
+                        let Request::CalendarProbe(mut times) =
+                            rx.recv_timeout(Duration::from_secs(45))?
+                        else {
+                            return Err("missing calendar report".into());
+                        };
+                        if times.len() != 100 || times.iter().any(|x| !x.is_finite() || *x < 0.0) {
+                            return Err("calendar samples incomplete".into());
+                        }
+                        times.sort_by(f64::total_cmp);
+                        println!(
+                            "100k jobs, 100 months: median {:.2} ms, p95 {:.2} ms, max {:.2} ms",
+                            (times[49] + times[50]) / 2.0,
+                            times[94],
+                            times[99]
+                        );
+                        if times[94] > 300.0 {
+                            return Err("calendar p95 over budget".into());
+                        }
+                    }
                     if std::env::args().any(|s| s == "--cycles") {
                         cycles(h)?;
                     }
@@ -639,6 +763,12 @@ fn smoke_check(
 }
 
 fn main() {
+    // Isolated smoke launches must never raise a user's running preview or
+    // mistake successful forwarding to that preview for a passing test.
+    let mut context = tauri::generate_context!();
+    if std::env::args().any(|arg| arg == "--smoke") {
+        context.config_mut().identifier.push_str(".smoke");
+    }
     let (tx, rx) = mpsc::channel();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|a, args, _| {
@@ -668,9 +798,17 @@ fn main() {
             automation_paths,
             browsers,
             preview_agent,
+            review_page,
+            migration_preview,
+            legacy_history,
+            import_legacy,
+            profile_info,
+            live_login,
+            site_script,
             preview_schedule,
             try_draft,
             check_update,
+            calendar_probe,
             action,
             status,
             startup,
@@ -722,10 +860,10 @@ fn main() {
                 path: path.clone(),
                 preview: Mutex::new(None),
                 paused_channels,
-                settings,
+                settings: Mutex::new(settings),
                 route: Mutex::new(None),
                 tx,
-                status: Mutex::new(snapshot(&db)?),
+                status: Mutex::new(desktop_snapshot(&db)?),
                 activity: Mutex::new(Value::Null),
                 rendered: AtomicBool::new(false),
                 recorder: Default::default(),
@@ -857,6 +995,7 @@ fn main() {
                     log(Event::ChannelsPaused)
                 }
                 let mut request = None;
+                let mut idle_until = None;
                 let mut exit = 0;
                 loop {
                     match &request {
@@ -881,14 +1020,30 @@ fn main() {
                             30
                         }
                     };
-                    if smoke && wait > 60 {
+                    if smoke && wait > 60 && idle_until.is_none() {
                         if let Err(e) = smoke_check(&h, &mut db, &rx) {
                             eprintln!("{e}");
-                            exit = 1
+                            exit = 1;
+                            break;
                         }
-                        break;
+                        if !std::env::args().any(|s| s == "--idle-10m") {
+                            break;
+                        }
+                        if let Some(w) = h.get_webview_window("main") {
+                            let _ = w.destroy();
+                        }
+                        println!("idle start {}", std::process::id());
+                        idle_until = Some(std::time::Instant::now() + Duration::from_secs(620));
                     }
-                    request = match rx.recv_timeout(Duration::from_secs(wait)) {
+                    let mut timeout = Duration::from_secs(wait);
+                    if let Some(end) = idle_until {
+                        let remaining = end.saturating_duration_since(std::time::Instant::now());
+                        if remaining.is_zero() {
+                            break;
+                        }
+                        timeout = timeout.min(remaining);
+                    }
+                    request = match rx.recv_timeout(timeout) {
                         Ok(Request::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         Ok(r) => Some(r),
                         Err(_) => None,
@@ -920,7 +1075,7 @@ fn main() {
             });
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("启动验证程序失败");
     app.run(|_a, event| match event {
         RunEvent::ExitRequested {
@@ -939,4 +1094,51 @@ fn main() {
         }
         _ => {}
     });
+}
+
+#[tauri::command]
+async fn migration_preview(app: AppHandle, source: String) -> Result<Value, String> {
+    if std::env::args().any(|s| s == "--smoke") {
+        return Err("验证模式".into());
+    }
+    let root = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let key: String = Connection::open_in_memory()
+            .and_then(|db| db.query_row("SELECT hex(randomblob(16))", [], |r| r.get(0)))
+            .map_err(|e| e.to_string())?;
+        let dir = root.join(format!("migration-{key}"));
+        let mut report = site_runner_lab::migration::shadow(std::path::Path::new(&source), &dir)
+            .map_err(|e| e.to_string())?;
+        report["key"] = json!(key);
+        report["dir"] = json!(dir);
+        Ok(report)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn import_legacy(app: AppHandle, key: String) -> Result<Value, String> {
+    if std::env::args().any(|s| s == "--smoke") {
+        return Err("验证模式".into());
+    }
+    let (tx, rx) = mpsc::channel();
+    app.state::<Core>()
+        .tx
+        .send(Request::ImportLegacy(key, tx))
+        .map_err(|_| "核心已退出")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        rx.recv().unwrap_or_else(|_| Err("核心已退出".into()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+fn legacy_history(app: AppHandle, index: u32) -> Result<Value, String> {
+    let db = Connection::open_with_flags(
+        &app.state::<Core>().path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|e| e.to_string())?;
+    let records:String=db.query_row("SELECT json_group_array(json_object('name',label,'started',started,'status',status,'trigger',trigger,'outcome',outcome)) FROM (SELECT s.label,r.* FROM imported_runs r JOIN imported_sites s ON s.id=r.task ORDER BY started DESC,r.rowid DESC LIMIT 50 OFFSET ?)",[i64::from(index)*50],|r|r.get(0)).map_err(|e|e.to_string())?;
+    serde_json::from_str(&records).map_err(|e| e.to_string())
 }

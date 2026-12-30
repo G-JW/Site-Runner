@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { chromium } from "playwright";
 import { test } from "node:test";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
@@ -135,6 +136,119 @@ test(
     });
     assert.equal(validated.valid, true);
     assert.ok(!validated.missing.includes("zone"));
+    // Model an external browser-capable client. The demonstration is a real
+    // click in Edge, with every request intercepted by the local fixture.
+    const browser = await chromium.launch({ channel: "msedge" });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    let writes = 0;
+    await page.route("**/*", (route) => {
+      const req = route.request();
+      if (req.url() === site.site.url)
+        return route.fulfill({
+          contentType: "text/html",
+          body:
+            "<main><b id='expected'>fixture</b>" +
+            (writes
+              ? "<p id='today'>done</p>"
+              : "<button id='claim' onclick=\"fetch('/claim',{method:'POST'}).then(()=>location.reload())\">check in</button>") +
+            "</main>",
+        });
+      if (
+        req.url() === "https://example.invalid/claim" &&
+        req.method() === "POST"
+      ) {
+        writes++;
+        return route.fulfill({ body: "ok" });
+      }
+      return route.abort();
+    });
+    await page.goto(site.site.url);
+    const target = page.getByRole("button");
+    const button = "#" + (await target.getAttribute("id"));
+    const observed = page.waitForRequest((r) => r.method() === "POST");
+    await target.click();
+    const postPath = new URL((await observed).url()).pathname;
+    await page.locator("p").waitFor();
+    await page.reload();
+    const doneToday = "#" + (await page.locator("p").getAttribute("id"));
+    assert.equal(writes, 1);
+    await browser.close();
+    const proposal = {
+      name: "propose_checkin",
+      arguments: {
+        ...site,
+        id: "guided",
+        request: "demoOnce",
+        cron: "0 9 * * *",
+        demoDay: new Date().toISOString().slice(0, 10),
+        postPath,
+        site: {
+          ...site.site,
+          zone: "UTC",
+          profile: "fixture",
+          entry: "readOnly",
+          accountCheck: "#expected",
+          loggedIn: "main",
+          loginRequired: "#login",
+          challenge: "#challenge",
+          available: button,
+          doneToday,
+          button,
+        },
+      },
+    };
+    const list = await first({
+      jsonrpc: "2.0",
+      id: 11,
+      method: "tools/list",
+      params: {},
+    });
+    assert.ok(list.result.tools.some((t) => t.name === proposal.name));
+    assert.equal((await second(msg(12, proposal))).result.isError, true);
+    for (const extra of [
+      { postPath: "//other.invalid/claim" },
+      { source: "malicious()" },
+      { site: { ...proposal.arguments.site, button: "" } },
+    ]) {
+      assert.equal(
+        (
+          await first(
+            msg(13, {
+              ...proposal,
+              arguments: { ...proposal.arguments, ...extra },
+            }),
+          )
+        ).result.isError,
+        true,
+      );
+    }
+    const accepted = await first(msg(14, proposal));
+    const receipt = JSON.parse(accepted.result.content[0].text);
+    assert.equal(receipt.generated, "clickOnce");
+    assert.equal(receipt.enabled, false);
+    assert.deepEqual((await first(msg(15, proposal))).result, accepted.result);
+    assert.equal(
+      (
+        await first(
+          msg(16, {
+            ...proposal,
+            arguments: { ...proposal.arguments, postPath: "/different" },
+          }),
+        )
+      ).result.isError,
+      true,
+    );
+    assert.equal(
+      permissions.prepare("SELECT count(*) n FROM live_plans").get().n,
+      0,
+    );
+    assert.match(
+      permissions
+        .prepare("SELECT source FROM site_scripts WHERE id='guided'")
+        .get().source,
+      /config.button/,
+    );
     const summary = await first(msg(8, report));
     await second.close();
     assert.equal(

@@ -81,11 +81,31 @@ test("Calendar and drafts in Edge", { timeout: 60000 }, async (t) => {
       permissions: { "mcp-ABCDEF123456": -Math.floor(Date.now() / 1000) - 600 },
       drafts: [
         {
+          row: 3,
+          name: "guided",
+          revision: 1,
+          target: "site",
+          cron: "0 9 * * *",
+          postPath: "/claim",
+          demoDay: "2026-12-29",
+          site: {
+            url: "https://example.invalid/",
+            profile: "fixture",
+            entry: "readOnly",
+            zone: "UTC",
+            doneToday: "#today",
+          },
+        },
+        {
           row: 2,
           name: "pending",
           revision: 2,
           target: "site",
-          site: { url: "https://example.invalid/" },
+          site: {
+            url: "https://example.invalid/",
+            entry: "write",
+            statusPath: "/status",
+          },
           missing: ["zone"],
         },
         {
@@ -113,65 +133,104 @@ test("Calendar and drafts in Edge", { timeout: 60000 }, async (t) => {
       data.days[data.today].total = 4;
       return window.update();
     };
+    window.setSchedule = (paused) => {
+      data.drafts[0].live = {
+        enabled: !paused,
+        paused,
+        passed: 1,
+        trial: 42,
+        expected: 1,
+        mode: "typescript",
+        path: "/claim",
+        code: "ALREADY_DONE",
+        next: paused ? null : 1800000000,
+      };
+      return window.update();
+    };
     window.__TAURI__ = {
       core: {
         invoke: async (op, args) =>
-          op === "scratch"
-            ? "value" in args
-              ? (window[args.slot + "Scratch"] = args.value)
-              : window[args.slot + "Scratch"]
-            : op === "recording_state"
-              ? window.recording
-              : op === "record_lab"
-                ? (window.recording = args.cancel
-                    ? null
-                    : { running: true, draft: args.draft })
-                : op === "automation_paths"
-                  ? {
-                      platform: "macos",
-                      executable: "/app/runnerctl",
-                      userData: "/app/data",
-                    }
-                  : op === "preview_schedule" || op === "preview_agent"
-                    ? {
-                        source: "daily",
-                        changed: ["entry", "cron"],
-                        zone: "UTC",
-                        times: ["2026-12-30 09:00"],
-                      }
-                    : op === "try_draft"
-                      ? {
-                          code: "CHECKED_IN",
-                          writes: 1,
-                          evidence: "daily-status",
-                        }
-                      : op === "catalog"
-                        ? (window.lastEdit = args)
-                        : op === "templates"
-                          ? templates
-                          : op === "status"
-                            ? data
-                            : op === "day_jobs"
-                              ? data.jobs
-                              : op === "records"
-                                ? [
-                                    {
-                                      time: 100,
-                                      name: "历史任务",
-                                      stage: "inspect",
-                                      trace: [
-                                        ["open", 0],
-                                        ["inspect", 217],
-                                      ],
-                                      evidence: "daily-status",
-                                      opens: 1,
-                                      clicks: 0,
-                                      code: "ALREADY_DONE",
-                                      generation: 1,
-                                      writes: 0,
-                                    },
-                                  ]
-                                : false,
+          op === "profile_info"
+            ? { bytes: 1048576, code: "SIGNED_IN" }
+            : op === "site_script"
+              ? {
+                  row: args.row,
+                  name: "pending",
+                  revision: 2,
+                  version: 1,
+                  bound: 1,
+                  url: "https://example.invalid/",
+                  source: "original",
+                }
+              : op === "review_page"
+                ? args.confirmed
+                  ? (window.reviewed = args)
+                  : "https://example.invalid/status"
+                : op === "scratch"
+                  ? "value" in args
+                    ? (window[args.slot + "Scratch"] = args.value)
+                    : window[args.slot + "Scratch"]
+                  : op === "recording_state"
+                    ? window.recording
+                    : op === "record_lab"
+                      ? (window.recording = args.cancel
+                          ? null
+                          : { running: true, draft: args.draft })
+                      : op === "automation_paths"
+                        ? {
+                            platform: "macos",
+                            executable: "/app/runnerctl",
+                            userData: "/app/data",
+                          }
+                        : op === "preview_schedule" || op === "preview_agent"
+                          ? {
+                              source: "daily",
+                              changed: ["entry", "cron"],
+                              zone: "UTC",
+                              times: ["2026-12-30 09:00"],
+                            }
+                          : op === "try_draft"
+                            ? {
+                                code: "CHECKED_IN",
+                                writes: 1,
+                                evidence: "daily-status",
+                              }
+                            : op === "catalog"
+                              ? (window.lastEdit = args)
+                              : op === "templates"
+                                ? templates
+                                : op === "status"
+                                  ? data
+                                  : op === "day_jobs"
+                                    ? {
+                                        jobs: data.jobs,
+                                        days: data.days,
+                                        incomplete: data.incomplete,
+                                      }
+                                    : op === "records"
+                                      ? [
+                                          {
+                                            time: 100,
+                                            metrics: {
+                                              elapsed: 325,
+                                              entryStatus: 200,
+                                              warn: 1,
+                                            },
+                                            name: "历史任务",
+                                            stage: "inspect",
+                                            trace: [
+                                              ["open", 0],
+                                              ["inspect", 217],
+                                            ],
+                                            evidence: "daily-status",
+                                            opens: 1,
+                                            clicks: 0,
+                                            code: "ALREADY_DONE",
+                                            generation: 1,
+                                            writes: 0,
+                                          },
+                                        ]
+                                      : false,
       },
       event: {
         listen: async (name, callback) => {
@@ -193,6 +252,13 @@ test("Calendar and drafts in Edge", { timeout: 60000 }, async (t) => {
   await expect(page.locator("#attempts")).toContainText("历史任务");
   await page.getByText("执行过程").click();
   await expect(page.getByText("+217 ms · 状态判断")).toBeVisible();
+  await expect(page.locator("#attempts")).toContainText("入口 HTTP 200");
+  await expect(page.locator("#attempts")).toContainText("状态判断 · 108 ms");
+  await page.getByText("选中脱敏诊断").click();
+  await expect(page.locator("#attempts textarea")).not.toHaveValue(/历史任务/);
+  await expect(
+    page.locator("#filterSite option[value='web/guided']"),
+  ).toHaveCount(1);
   await expect(page.locator("#messages")).toContainText("模拟接收");
   await page.locator("[data-view=home]").click();
   await page.locator('[data-date="2026-12-13"]').click();
@@ -224,18 +290,106 @@ test("Calendar and drafts in Edge", { timeout: 60000 }, async (t) => {
     window.phase({ serial: 1, active: [{ task: "ready", phase: "open" }] });
   });
   await expect(page.locator("#activity")).toBeHidden();
+  await expect(page.locator("#simTools")).not.toHaveAttribute("open", "");
+  await page.locator("#webQuery").fill("fixture");
+  await expect(page.locator("#webCount")).toHaveText("1 / 2");
+  await page.locator("#webQuery").fill("");
+  await page.locator("#simTools > summary").click();
   await expect(page.locator("#concurrency")).toHaveValue("3");
   await page.locator("#concurrency").selectOption("2");
   await expect
     .poll(() => page.evaluate(() => window.lastEdit))
     .toEqual({ op: "concurrency", value: { limit: 2 } });
+  await page.locator("#accountManager").click();
+  await page
+    .locator("#accounts")
+    .getByText("检查登录", { exact: true })
+    .click();
+  await expect(page.locator("#accounts")).toContainText("已登录，账号匹配");
+  await page.locator("#accounts").getByText("查看占用").click();
+  await expect(page.locator("#accounts")).toContainText("1.0 MiB");
+  await page.locator("#accounts").getByText("添加另一账号").click();
+  await expect(page.locator("#intake [name=profile]")).toHaveValue("");
+  await expect(page.locator("#intake [name=accountCheck]")).toHaveValue("");
+  await page.locator("#closeIntake").click();
+  await page.locator("#agentGuide").click();
+  await expect(page.locator("#agentConfig")).toHaveValue(/runnerctl/);
+  await page.locator("#agentClose").click();
+  await page.getByText("审核 Agent 签到").click();
+  await expect(page.locator("#livePanel")).toContainText("POST /claim");
+  await expect(page.locator("#livePanel select")).toHaveValue("typescript");
+  await page.locator("#livePanel input[type=checkbox]").check();
+  await expect(
+    page.locator("#livePanel").getByText("真实试运行一次"),
+  ).toBeEnabled();
+  await expect(
+    page.locator("#livePanel").getByText("启用定时自动签到"),
+  ).toBeDisabled();
+  await page.locator("#livePanel").getByText("关闭", { exact: true }).click();
+  await page.evaluate(() => window.setSchedule(false));
+  await expect(page.locator("#drafts")).toContainText("下次计划");
+  await page.getByText("审核 Agent 签到").click();
+  await page.getByText("暂停自动签到", { exact: true }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.lastEdit.op))
+    .toBe("live_pause");
+  await page.locator("#livePanel").getByText("关闭", { exact: true }).click();
+  await page.evaluate(() => window.setSchedule(true));
+  await page.getByText("审核 Agent 签到").click();
+  await page.getByText("恢复自动签到", { exact: true }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.lastEdit.op))
+    .toBe("live_resume");
+  await page.locator("#livePanel").getByText("查看诊断").click();
+  await expect(page.locator("#filterSite")).toHaveValue("web/guided");
+  await page.locator("[data-view=plans]").click();
   const pending = page.locator("#drafts .line").filter({ hasText: "pending" });
   await expect(pending).toContainText("重置时区");
-  await expect(pending.getByRole("button")).toHaveCount(2);
+  await expect(pending.getByRole("button")).toHaveCount(5);
+  await pending.getByText("登录与自动签到").click();
+  await expect(page.locator("#livePanel")).toBeVisible();
+  await expect(page.getByText("真实试运行一次")).toBeDisabled();
+  await page.locator("#livePanel").getByText("关闭", { exact: true }).click();
+  await pending.getByText("编辑站点脚本").click();
+  await expect(page.locator("#scriptWarning")).toContainText("站点资料已变更");
+  await expect(page.locator("#source")).toHaveValue("original");
+  await page.locator("#scriptTemplates").selectOption("1");
+  await page.locator("#copyScript").click();
+  await expect(page.locator("#source")).toHaveValue("original");
+  await page.locator("#copyScript").click();
+  await expect(page.locator("#source")).toHaveValue(
+    defaultScriptTemplates[1].script,
+  );
+  await page.locator("#templateForm .primary").click();
+  await expect(page.locator("#templateEditor")).toBeHidden();
+  expect(await page.evaluate(() => window.lastEdit)).toEqual({
+    op: "site_script",
+    value: { row: 2, expected: 1, source: defaultScriptTemplates[1].script },
+  });
+  await pending.getByText("手动核对").click();
+  await expect(page.locator("#reviewTarget")).toHaveText(
+    "https://example.invalid/status",
+  );
+  await page.locator("#cancelReview").click();
+  expect(await page.evaluate(() => window.reviewed)).toBeUndefined();
+  await pending.getByText("手动核对").click();
+  await page.locator("#confirmReview").click();
+  expect(await page.evaluate(() => window.reviewed)).toEqual({
+    row: 2,
+    confirmed: "https://example.invalid/status",
+  });
   await pending.getByText("查看变更与计划").click();
   await expect(pending).toContainText("相较上一版已修改");
   await expect(pending).toContainText("仅预览，不会执行");
   await pending.getByText("编辑站点资料").click();
+  await page.locator("#stepsBox summary").click();
+  await page.locator("#addSiteStep").click();
+  await page.locator("#siteStepList input").fill("#panel");
+  await page.locator("#siteStepList select").selectOption("wait");
+  await expect(page.locator("#intake [name=steps]")).toHaveValue(
+    '[["wait","#panel"]]',
+  );
+  await page.locator("#siteStepList").getByText("移除").click();
   await expect(page.locator("#intake [name=url]")).toHaveValue(
     "https://example.invalid/",
   );
@@ -250,8 +404,10 @@ test("Calendar and drafts in Edge", { timeout: 60000 }, async (t) => {
     name: "site",
     site: { zone: "Asia/Shanghai" },
   });
-  await page.locator("#drafts").getByText("预览未来三次计划").click();
-  await expect(page.locator("#drafts")).toContainText("UTC · 2026-12-30 09:00");
+  await page.locator("#simDrafts").getByText("预览未来三次计划").click();
+  await expect(page.locator("#simDrafts")).toContainText(
+    "UTC · 2026-12-30 09:00",
+  );
   await page.locator("#library").click();
   await expect(page.locator("#templateList .line")).toHaveCount(6);
   await page.getByLabel("导出 只打开网页").check();
@@ -328,6 +484,19 @@ test("Calendar and drafts in Edge", { timeout: 60000 }, async (t) => {
   await page.locator("#query").fill("其他");
   await expect(page.locator("#moveBar")).toBeHidden();
   await page.locator("[data-view=settings]").click();
+  await page.locator("#configureRoutes").click();
+  const channel = page.locator("#channelEditor");
+  await channel.locator("select").first().selectOption("replace");
+  await channel
+    .locator("input[type=url]")
+    .first()
+    .fill("https://example.invalid/");
+  await channel.locator("input[placeholder=topic]").fill("fixture");
+  await channel.getByText("保存并应用").click();
+  await expect
+    .poll(() => page.evaluate(() => window.lastEdit.op))
+    .toBe("notification_settings");
+  await expect(channel).toBeHidden();
   await expect(page.locator("#permissions")).toContainText(
     "mcp-ABCDEF123456 · 等待配对至",
   );
@@ -353,6 +522,7 @@ test("Calendar and drafts in Edge", { timeout: 60000 }, async (t) => {
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await page.locator("[data-view=plans]").click();
+  await page.locator("#simTools > summary").click();
   await page.getByText("恢复未保存的草稿").click();
   await expect(page.locator("[name=name]")).toHaveValue("测试任务");
   await expect(page.locator("#stayMs")).toHaveValue("0");

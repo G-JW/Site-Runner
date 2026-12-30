@@ -36,6 +36,8 @@ jobs:
       - run: node v2/build-editor.mjs
       - if: runner.os != 'Windows'
         run: pnpm exec playwright install msedge
+      - name: Exercise a scheduled check-in against the local Edge fixture
+        run: cargo test --locked --manifest-path v2/Cargo.toml --lib desktop_real_schedule -- --ignored
       - name: Test local Edge scenarios, CLI and migration
         shell: bash
         run: node --test --test-concurrency=1 v2/tests/*.test.mjs

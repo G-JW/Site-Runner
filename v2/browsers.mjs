@@ -15,13 +15,16 @@ if (process.argv[2] === "install") {
   const { localBrowserPath } = await import(
     existsSync(bundle) ? bundle : await devPaths()
   );
-  console.log(
-    JSON.stringify({
-      msedge: !!localBrowserPath("msedge"),
-      chrome: !!localBrowserPath("chrome"),
-      chromium: existsSync(chromium.executablePath()),
-    }),
-  );
+  if (process.argv[2] === "edge-path")
+    console.log(JSON.stringify(localBrowserPath("msedge")));
+  else
+    console.log(
+      JSON.stringify({
+        msedge: !!localBrowserPath("msedge"),
+        chrome: !!localBrowserPath("chrome"),
+        chromium: existsSync(chromium.executablePath()),
+      }),
+    );
 }
 async function devPaths() {
   const { buildSync } = await import("esbuild");

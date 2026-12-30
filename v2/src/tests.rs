@@ -1024,7 +1024,7 @@ fn trace_accepts_only_known_stages_and_cleans_up() {
     let mut db = setup();
     let id = add(&mut db, "one", "A", 10);
     let lease = claim(&mut db, id, 10).unwrap().unwrap();
-    let report = serde_json::json!({"phase":"inspect","evidence":"daily-status","trace":[["prepare",0],["open",1],["private-data",2],["inspect",20]]});
+    let report = serde_json::json!({"phase":"inspect","evidence":"daily-status","metrics":{"elapsed":52,"postStatus":429,"entryStatus":800,"private":"secret","info":"token"},"trace":[["prepare",0],["open",1],["private-data",2],["inspect",20]]});
     capture(&db, id, lease.generation, &report).unwrap();
     finish(&mut db, &lease, 12, "ALREADY_DONE").unwrap();
     let rows = page(&db, DAY, "one", "success", 0).unwrap();
@@ -1034,6 +1034,11 @@ fn trace_accepts_only_known_stages_and_cleans_up() {
     );
     let p = preview(&db, 9000000, 90).unwrap();
     clean(&db, &p, 9000000).unwrap();
+    assert_eq!(
+        rows[0]["metrics"],
+        serde_json::json!({"elapsed":52,"postStatus":429})
+    );
+    assert_eq!(count(&db, "attempt_metrics"), 0);
     assert_eq!(count(&db, "attempt_trace"), 0);
 }
 
@@ -1482,4 +1487,125 @@ fn manual_groups_obey_capacity_browser_and_profile_order() {
     let items = vec![(1, a), (2, b), (3, c), (4, d)];
     assert_eq!(crate::runner::wave(items.clone(), 1), [1]);
     assert_eq!(crate::runner::wave(items, 3), [1, 4]);
+}
+
+#[test]
+fn calendar_loads_old_months_without_scanning_the_entire_ledger() {
+    let db = setup();
+    db.execute_batch("WITH RECURSIVE n(x) AS (SELECT 0 UNION ALL SELECT x+1 FROM n WHERE x<99999)
+    INSERT INTO jobs(task,spec,day,due,cutoff,logical,state,code)
+    SELECT 'test','{\"source\":\"demo\"}',date('2016-01-01','+'||(x/25)||' days'),x,x+100,x,'done','ALREADY_DONE' FROM n;
+    CREATE TABLE run_records(started_at TEXT);
+    INSERT INTO run_records VALUES('2016-02-15T12:00:00Z'),('2016-03-15T12:00:00Z');").unwrap();
+    let page = crate::dashboard::calendar(&db, "2016-02-29").unwrap();
+    assert_eq!(page["days"].as_object().unwrap().len(), 29);
+    assert_eq!(page["days"]["2016-02-29"]["done"], 25);
+    assert_eq!(page["jobs"].as_array().unwrap().len(), 25);
+    assert_eq!(page["incomplete"].as_array().unwrap().len(), 1);
+    assert!(crate::dashboard::calendar(&db, "2017-02-29").is_err());
+    assert!(
+        crate::dashboard::desktop_snapshot(&db).unwrap()["days"]
+            .as_object()
+            .unwrap()
+            .len()
+            <= 1
+    );
+}
+
+#[test]
+fn site_review_only_opens_current_read_only_target() {
+    use crate::{agent, intake};
+    use serde_json::json;
+    let mut db = setup();
+    for (i, (entry, path, expected)) in [
+        ("unknown", "", None),
+        ("write", "", None),
+        ("write", "/status", Some("https://example.invalid/status")),
+        ("readOnly", "", Some("https://example.invalid/start")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let request = json!({"name":"save_draft","arguments":{"version":"checkin/v2","name":"site","id":"review","request":format!("r{i}"),"expected":i,"cron":"","site":{"url":"https://example.invalid/start","entry":entry,"statusPath":path}}});
+        agent::call(&mut db, &request).unwrap();
+        let row = i as i64 + 1;
+        assert_eq!(intake::review_url(&db, row).ok().as_deref(), expected);
+        assert!(intake::review_url(&db, row - 1).is_err());
+        assert!(agent::call(
+            &mut db,
+            &json!({"name":"open_review","arguments":{"row":row}})
+        )
+        .is_err());
+    }
+    assert_eq!(count(&db, "jobs") + count(&db, "actions"), 0);
+}
+
+#[test]
+fn local_site_script_is_private_and_bound_to_draft_revision() {
+    use crate::{agent, catalog, intake};
+    use serde_json::json;
+    let mut db = setup();
+    let draft = |rev: i64| json!({"name":"save_draft","arguments":{"version":"checkin/v2","name":"site","id":"script","request":format!("v{rev}"),"expected":rev,"cron":"","site":{"url":"https://example.invalid/"}}});
+    agent::call(&mut db, &draft(0)).unwrap();
+    let edit = json!({"row":1,"expected":0,"source":"  // private-marker\nexport default function run(){}\n"});
+    catalog::edit(&mut db, "site_script", &edit).unwrap();
+    assert!(catalog::edit(&mut db, "site_script", &edit).is_err());
+    assert_eq!(intake::script(&db, 1).unwrap()["source"], edit["source"]);
+    assert!(!crate::dashboard::snapshot(&db)
+        .unwrap()
+        .to_string()
+        .contains("private-marker"));
+    assert!(agent::call(&mut db, &json!({"name":"site_script","arguments":edit})).is_err());
+    agent::call(&mut db, &draft(1)).unwrap();
+    assert!(intake::script(&db, 1).is_err());
+    let pending = intake::script(&db, 2).unwrap();
+    assert_eq!(pending["revision"], 2);
+    assert_eq!(pending["version"], 1);
+    assert_eq!(pending["bound"], 1);
+    assert!(catalog::edit(
+        &mut db,
+        "site_script",
+        &json!({"row":1,"expected":1,"source":"other"})
+    )
+    .is_err());
+    assert!(agent::review(&mut db, 2, "trial").is_err());
+    assert_eq!(count(&db, "jobs"), 0);
+}
+
+#[test]
+fn private_channels_save_redacts_and_separates_alerts_and_daily() {
+    use crate::channels::{save, summary as public, Settings};
+    use serde_json::json;
+    let mut db = setup();
+    let dir = std::env::temp_dir().join(format!("sr-private-ui-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let mut v = json!({"desktop":true,"alerts":false,"daily":true,"ntfy":{"change":"replace","url":"https://example.invalid/notify","topic":"secret_topic","token":"secret_token"},"webhook":{"change":"keep"}});
+    let c = save(&mut db, &dir, None, &v).unwrap();
+    assert!(!public(&c).to_string().contains("secret"));
+    let run = |db: &mut Connection, day: &str, n: i64| {
+        let job = schedule(db, &Task::demo(day, day), day, n, n + 60).unwrap();
+        let l = claim(db, job, n).unwrap().unwrap();
+        finish(db, &l, n, "LOGIN_REQUIRED").unwrap();
+    };
+    run(&mut db, "2026-11-01", 1);
+    assert_eq!(count(&db, "deliveries"), 1);
+    v["alerts"] = true.into();
+    v["daily"] = false.into();
+    v["ntfy"] = json!({"change":"replace","url":"http://example.invalid","topic":"demo"});
+    assert!(save(&mut db, &dir, Some(&c), &v).is_err());
+    assert_eq!(Settings::load(&dir).unwrap().unwrap().token, "secret_token");
+    v["ntfy"] = json!({"change":"replace","url":"https://other.invalid","topic":"demo"});
+    let new = save(&mut db, &dir, Some(&c), &v).unwrap();
+    assert!(new.token.is_empty());
+    assert!(save(&mut db, &dir, Some(&c), &v).is_err());
+    run(&mut db, "2026-11-02", 10);
+    let mut sent = 0;
+    crate::notify::drain(&mut db, 12, |m| {
+        assert_eq!(m.kind, "alert");
+        sent += 1;
+        (200, None)
+    })
+    .unwrap();
+    assert_eq!(sent, 2);
+    std::fs::remove_dir_all(dir).unwrap();
 }

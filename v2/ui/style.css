@@ -437,3 +437,63 @@ textarea {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+#livePanel {
+  width: min(580px, 92%);
+  overflow-wrap: anywhere;
+}
+#livePanel pre {
+  white-space: pre-wrap;
+  font-size: 13px;
+  line-height: 1.5;
+  padding: 12px;
+  border: 1px solid #8885;
+  border-radius: 10px;
+}
+#livePanel [role="status"] {
+  font-weight: 600;
+}
+#livePanel button {
+  margin: 4px 8px 4px 0;
+}
+#siteSearch {
+  margin: 8px 0 20px;
+  flex-wrap: wrap;
+}
+#webQuery {
+  flex: 1;
+  min-width: 150px;
+}
+#drafts .line {
+  border-left: 3px solid var(--line);
+  padding-left: 16px;
+  overflow-wrap: anywhere;
+}
+#drafts .line[data-state="enabled"] {
+  border-left-color: #229469;
+}
+#drafts .line[data-state="paused"] {
+  border-left-color: #d79328;
+}
+#drafts .line small {
+  display: block;
+  margin-bottom: 8px;
+}
+#simTools {
+  margin-top: 26px;
+}
+#simTools > summary {
+  font-weight: 600;
+  color: var(--muted);
+}
+#siteStepList input {
+  max-width: 44%;
+}
+#oldFile {
+  width: min(460px, 100%);
+}
+#oldReport,
+#oldRecords,
+#accounts {
+  overflow-wrap: anywhere;
+}

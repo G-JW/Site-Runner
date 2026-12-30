@@ -1,3 +1,4 @@
+import { liveCheck, login } from "./live.mjs";
 import { chromium } from "playwright";
 import { createInterface } from "node:readline";
 import { scenario } from "./scenario.mjs";
@@ -26,7 +27,8 @@ async function execute(options, single = false) {
     !single && options.progress === true
       ? (phase) => console.log(JSON.stringify({ progress: id, phase }))
       : undefined;
-  const result = await scenario(
+  const adapter = options.live ? (_, ...args) => liveCheck(...args) : scenario;
+  const result = await adapter(
     browser,
     options,
     async () => {
@@ -42,7 +44,20 @@ async function execute(options, single = false) {
   console.log(JSON.stringify({ ...result, id }));
 }
 try {
-  if (process.argv[2]) {
+  if (process.argv[2] === "--identity") {
+    const live = JSON.parse((await lines.next()).value);
+    const result = await liveCheck(
+      {
+        live: { ...live, identityOnly: true, mode: "click", path: "/" },
+        day: live.day,
+        readOnly: true,
+      },
+      async () => false,
+    );
+    console.log(JSON.stringify(result.code));
+  } else if (process.argv[2] === "--login") {
+    await login(JSON.parse((await lines.next()).value));
+  } else if (process.argv[2]) {
     const options = JSON.parse(process.argv[2]);
     await openBrowser(options);
     await execute(options, true);
@@ -65,7 +80,9 @@ try {
         )
       )
         break;
-      await openBrowser(group[0]);
+      if (group.some((o) => o.live)) {
+        if (group.length !== 1) break;
+      } else await openBrowser(group[0]);
       // stdin replies are consumed in intent order and checked against each lease.
       await Promise.all(
         group.map((o) =>

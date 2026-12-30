@@ -1,4 +1,21 @@
 window.englishLabels = {
+  编辑站点脚本: "Edit site script",
+  保存站点脚本: "Save site script",
+  "保存脚本会停用原计划。请勿写入密码或令牌。":
+    "Saving disables the previous schedule. Do not include passwords or tokens.",
+  复制模板到脚本: "Copy template to script",
+  确认替换当前脚本: "Confirm replacing this script",
+  "已恢复未保存的站点脚本，请先保存或放弃。":
+    "Restored an unsaved site script. Save or discard it first.",
+  "站点资料已变更，请重新核对脚本。":
+    "Site details changed. Review the script from revision",
+  "在 Edge 中核对页面": "Review page in Edge",
+  "将使用 Edge 当前的登录状态。请确认访问此地址不会提交操作。应用不会读取页面、点击按钮或将任务记为完成。":
+    "Edge will use its current sign-in. Confirm that opening this URL does not submit an action. The app will not read the page, click buttons or mark the task complete.",
+  确认只读并打开: "Confirm read-only and open",
+  手动核对: "Review manually",
+  "如需手动核对，请先标明入口只读或填写独立核对路径。":
+    "For manual review, mark the entry as read-only or provide a separate status path.",
   查看变更与计划: "Review changes and schedule",
   相较上一版已修改: "Changed since previous revision",
   与上一版相同: "Unchanged since previous revision",
@@ -68,7 +85,7 @@ window.englishLabels = {
   验证文本: "Verify text",
   存在则跳过: "Skip if visible",
   打开网址: "Navigate",
-  按钮名称: "Button name",
+  按钮选择器: "Button name",
   精确文本: "Exact text",
   表单标签: "Field label",
   选择器: "Selector",
@@ -182,7 +199,7 @@ window.englishLabels = {
   "若需回退，先暂停自动触发并核对当天的未决操作。恢复匹配的数据库和档案后，再启用一个版本的计划。":
     "Pause automatic runs and reconcile pending actions before rollback. Restore the matching database and profiles and enable schedules in one version only.",
   退出程序: "Quit",
-  "本地验证 · 仅模拟站点和通知": "Local test sites and simulated notifications",
+  "本地验证 · 模拟通知": "Local test sites and simulated notifications",
   编辑模拟任务: "Edit demo task",
   名称: "Name",
   场景: "Scenario",
@@ -346,8 +363,7 @@ window.englishLabels = {
   "模拟测试 ": "Simulate ",
   "确认向 ": "Confirm real test to ",
   " 发送真实测试消息": " ",
-  "本地模拟站点 · 通知按私有配置投递":
-    "Local test sites · Configured notifications",
+  通知按私有配置投递: "Local test sites · Configured notifications",
   "有通知未送达，请在记录中查看。": "Delivery failed. Check History.",
   通过权限检查: "Allowed",
   拒绝: "Denied",
@@ -450,3 +466,146 @@ window.englishLabels = {
   "。请先查看迁移说明。": ". Read the migration notes first.",
   "未发现可升级的 2.x 正式版。": "No newer stable 2.x release found.",
 };
+Object.assign(window.englishLabels, {
+  登录与自动签到: "Sign in and schedule",
+  登录后重试: "Sign in and retry",
+  "使用独立 Edge 档案。请在新窗口手动登录，完成后关闭窗口。相同站点和档案别名共用登录状态。":
+    "Sign in manually in the dedicated Edge window and close it when finished. The same origin and profile alias share a session.",
+  "打开 Edge 登录": "Sign in with Edge",
+  等待关闭登录窗口: "Waiting for the sign-in window to close",
+  "窗口已关闭。试运行时将检查登录状态。":
+    "Window closed. Run a trial to check the session.",
+  执行方式: "Action",
+  点击按钮: "Click button",
+  "同源 POST 路径": "Same-origin POST path",
+  核对页面选择器: "Review selectors",
+  "脚本以本机 Node 权限运行，能访问文件和网络。仅运行你已审核且信任的代码。":
+    "Scripts run with local Node privileges, including file and network access. Only run trusted code you have reviewed.",
+  "我已核对账号选择器、只读入口和提交路径，信任所选操作，并允许真实签到。":
+    "I verified the account selector, read-only entry and POST path. I trust this action and allow live check-in.",
+  真实试运行一次: "Run one live trial",
+  启用定时自动签到: "Enable scheduled check-in",
+  停用自动签到: "Disable scheduled check-in",
+  "请先填写档案别名并确认入口只读。":
+    "Enter a profile alias and confirm the entry is read-only.",
+  自动签到已启用: "Scheduled check-in enabled",
+  试运行结果: "Trial result",
+  "请先试运行，再启用计划。": "Run a trial before enabling the schedule.",
+  "以下各项请填写 CSS 选择器，例如 #checkin。账号选择器应唯一匹配预期账号，今日已签可用 {day} 代入站点日期。":
+    "Use CSS selectors such as #checkin. Match the intended account uniquely. Use {day} for the site date.",
+  按钮选择器: "Button selector",
+  "本地验证 · 模拟通知": "Local preview · Simulated notifications",
+  通知按私有配置投递: "Notifications use private settings",
+});
+Object.assign(window.englishLabels, {
+  "交给 Agent 添加": "Add with an Agent",
+  "把下面这句话发给已接入的 Agent。你只需在浏览器里登录并演示一次，Agent 会整理规则并提交草稿。":
+    "Send the prompt to a connected Agent. Sign in and demonstrate once. Your Agent prepares a draft.",
+  "首次连接 Agent": "Connect an Agent",
+  "将下方配置加入支持浏览器操作的 MCP 客户端。在设置中核对配对码并授权。登录时请自行输入凭据。":
+    "Use this configuration in a browser-capable MCP client. Verify the pairing code in Settings. Enter credentials privately.",
+  "审核 Agent 签到": "Review Agent check-in",
+  已生成签到脚本: "Check-in script generated",
+  "演示当天只核对结果。之后每个站点日最多提交一次。":
+    "Only verify on the demonstration day. Submit at most once per site day thereafter.",
+  查看脚本与规则: "View script and rules",
+  "我确认站点和账号正确，允许按此规则签到。":
+    "I verified the site and account and authorize this check-in.",
+  "授权后 Agent 可以提交停用的签到草稿、生成受限脚本和查询试运行结果。试运行与启用分别需要在自动化页确认。":
+    "Authorized Agents can propose disabled check-ins, generate restricted scripts and read trial results. Trial and activation each require desktop confirmation.",
+  "请给 Site Runner 添加 [网址] 的每日签到。先读 contract.guidedCheckin，引导我演示一次，观察前后状态并用 propose_checkin 提交草稿。不要替我重复签到或索取凭据。":
+    "Add daily check-in for [URL] to Site Runner. Read contract.guidedCheckin, guide one demonstration, observe before and after, then call propose_checkin. Never repeat the check-in or request credentials.",
+});
+Object.assign(window.englishLabels, {
+  查看诊断: "View diagnostics",
+  真实站点: "Live site",
+  定时签到: "Scheduled check-in",
+  试运行: "Trial",
+  入口: "Entry",
+  核对: "Verification",
+  脚本日志: "Script logs",
+  拦截的写请求: "Blocked write requests",
+  "执行操作时发生异常，已停止提交。":
+    "Action failed. No further submission was attempted.",
+  "提交请求未正常结束，请核对站点记录。":
+    "Submission did not finish normally. Check the site history.",
+  选中脱敏诊断: "Select sanitized diagnostics",
+  "脚本语法错误，行号 ": "Script syntax error on line ",
+});
+Object.assign(window.englishLabels, {
+  自动签到已暂停: "Scheduled check-in paused",
+  暂停自动签到: "Pause check-in",
+  恢复自动签到: "Resume check-in",
+  "暂停会保留试运行结果，恢复时跳过暂停期间的任务。停用后需要重新试运行。":
+    "Pausing preserves trial approval. Missed runs are skipped on resume. Disabling requires a fresh trial.",
+});
+Object.assign(window.englishLabels, {
+  签到前置步骤: "Before check-in",
+  "仅添加不会提交的操作。每页都需能识别账号，最后的签到按钮单独填写。请同时填写独立核对路径。":
+    "Use read-only actions only. Each page must identify the account. Configure the final button separately and provide a verification path.",
+  前置操作: "Navigation",
+  "执行到步骤 ": "Reached step ",
+  等待可见: "Wait until visible",
+  打开新标签页: "Open new tab",
+  进入内嵌页面: "Enter iframe",
+  "接口签到（空 POST）": "API (empty POST)",
+  "访问签到（GET）": "Check-in via GET",
+  同源提交路径: "Same-origin submission path",
+});
+Object.assign(window.englishLabels, {
+  浏览器档案: "Browser profiles",
+  "相同来源和别名共享 Edge 登录状态。检查登录只访问只读页面，不执行签到脚本。":
+    "The same origin and alias share an Edge session. Session checks use the read-only page without running scripts.",
+  "请先录入只读网址和档案别名。":
+    "Add a read-only entry and profile alias first.",
+  "窗口已关闭，请检查登录状态。": "Window closed. Check your session.",
+  "已登录，账号匹配": "Signed in to the expected account",
+  检查登录: "Check session",
+  查看占用: "Disk usage",
+  添加另一账号: "Add another account",
+  "请设置新档案别名和账号选择器。不会复制登录状态、脚本或启用权限。":
+    "Set a new alias and account selector. Credentials, scripts and approval are not copied.",
+  " 次 · 提交尝试 ": " · Submission attempts ",
+});
+Object.assign(window.englishLabels, {
+  配置通知与日报: "Notification settings",
+  桌面异常提醒: "Desktop alerts",
+  计划异常立即提醒: "Immediate scheduled alerts",
+  当天任务结束后向手机发送日报: "Send mobile report when daily tasks finish",
+  "桌面只接收异常。关闭计划异常提醒也会关闭桌面计划告警。日报包括全部成功的日期。":
+    "Desktop receives exceptions only. Disabling scheduled alerts also disables desktop alerts. Daily reports include all-success days.",
+  保留已配置渠道: "Keep existing channel",
+  未配置: "Not configured",
+  设置新地址: "Set new address",
+  移除渠道: "Remove channel",
+  服务根地址: "Server URL",
+  接收地址: "Destination URL",
+  主题: "Topic",
+  "令牌（可选）": "Token (optional)",
+  "配置保存在本机私有文件。更换地址会清除该渠道的原令牌和手动投递规则。保存后立即生效，模拟任务也会按配置投递。":
+    "Saved locally in a private file. Replacing a destination clears its previous token and manual delivery rules. Settings take effect immediately and include simulated tasks.",
+  保存并应用: "Save and apply",
+});
+Object.assign(window.englishLabels, {
+  签到站点: "Check-ins",
+  "搜索站点、网址或档案": "Search sites, addresses or profiles",
+  计划状态: "Schedule state",
+  模拟任务与测试工具: "Simulation and test tools",
+  没有匹配的站点: "No sites match your filters",
+  "从录入网址开始，保存后可登录并试运行。":
+    "Add a URL, then sign in and run a trial.",
+});
+Object.assign(window.englishLabels, {
+  "从 0.4.4 迁移": "Migrate from 0.4.4",
+  "输入你自己的旧版 SQLite 数据库完整路径。预览会在本机创建私有快照，含旧脚本和渠道配置，请勿分享。不会改动旧库。":
+    "Enter the full path to your legacy SQLite database. Preview creates a private snapshot containing scripts and notification settings. Keep it private. The source stays unchanged.",
+  创建快照并预览: "Snapshot and preview",
+  "导入前自动备份当前库。支持的 HTTPS 站点和脚本将作为停用草稿导入，时间按本机时区预填。旧记录单独保存。登录状态和通知渠道不会自动启用。":
+    "Import first backs up this database. Supported HTTPS sites and scripts become disabled drafts in local time. History is separate. Sessions and channels remain inactive.",
+  确认导入停用草稿: "Import disabled drafts",
+  旧版执行记录: "Legacy history",
+  跳过重复或不支持的站点: "Duplicates or unsupported sites skipped",
+  备份目录: "Backup folder",
+  已导入: "Imported",
+  站点: "Sites",
+});

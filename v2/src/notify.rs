@@ -175,7 +175,7 @@ pub(crate) fn claim_batch(
     db.execute_batch("UPDATE deliveries SET state='cancelled' WHERE state='pending' AND NOT EXISTS(SELECT 1 FROM channels c WHERE c.id=deliveries.channel AND c.enabled AND c.revision=deliveries.revision)")?;
     db.execute_batch("UPDATE deliveries SET state='cancelled' WHERE state='pending' AND EXISTS(
       SELECT 1 FROM events e WHERE e.id=deliveries.event AND (
-       (e.kind IN ('alert','daily') AND EXISTS(SELECT 1 FROM preferences WHERE name='scheduled_off')) OR
+       (e.kind IN ('alert','daily') AND EXISTS(SELECT 1 FROM preferences WHERE name='scheduled_off' OR name=CASE e.kind WHEN 'daily' THEN 'daily_off' WHEN 'alert' THEN 'alerts_off' END)) OR
        (e.kind='manual' AND NOT EXISTS(SELECT 1 FROM manual_policy p WHERE p.channel=deliveries.channel AND p.policy IN ('all',e.reason)))))")?;
     let queue=db.prepare("WITH ready AS (
       SELECT e.id,d.channel,e.kind,e.reason,e.snapshot,e.resolved,e.created,d.tries,

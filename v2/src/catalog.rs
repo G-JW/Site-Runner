@@ -184,6 +184,12 @@ pub fn save(db: &mut Connection, v: &Value) -> Result<String> {
     Ok(s.id)
 }
 pub fn edit(db: &mut Connection, op: &str, v: &Value) -> Result<()> {
+    if op.starts_with("live_") {
+        return crate::live::edit(db, op, v);
+    }
+    if op == "site_script" {
+        return crate::intake::save_script(db, v);
+    }
     if op == "site_draft" {
         if v["name"] != "site" {
             return Err("invalid draft type".into());
