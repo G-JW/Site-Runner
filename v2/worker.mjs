@@ -20,14 +20,23 @@ async function execute(options, single = false) {
     headless: !options.headed,
     timeout: 10000,
   });
-  const result = await scenario(browser, options, async () => {
-    console.log(single ? "intent" : JSON.stringify({ intent: id }));
-    const reply = await lines.next();
-    if (reply.done) return false;
-    return single
-      ? reply.value === "grant"
-      : JSON.parse(reply.value).grant === id;
-  });
+  const progress =
+    !single && options.progress === true
+      ? (phase) => console.log(JSON.stringify({ progress: id, phase }))
+      : undefined;
+  const result = await scenario(
+    browser,
+    options,
+    async () => {
+      console.log(single ? "intent" : JSON.stringify({ intent: id }));
+      const reply = await lines.next();
+      if (reply.done) return false;
+      return single
+        ? reply.value === "grant"
+        : JSON.parse(reply.value).grant === id;
+    },
+    progress,
+  );
   console.log(JSON.stringify({ ...result, id }));
 }
 try {

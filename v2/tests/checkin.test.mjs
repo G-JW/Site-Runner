@@ -109,3 +109,22 @@ test("malformed success evidence is never accepted", () => {
   ])
     assert.equal(validate({ ...good, ...bad }), "CONTRACT_INVALID");
 });
+
+test("a rejection needs a click and independent current-day evidence", () => {
+  const rejected = {
+    version: "checkin/v2",
+    phase: "reconcile",
+    day: "2026-12-30",
+    clicks: 1,
+    code: "SITE_REJECTED",
+    evidence: "daily-status",
+  };
+  assert.equal(validate(rejected), "SITE_REJECTED");
+  for (const bad of [
+    { phase: "commit" },
+    { clicks: 0 },
+    { evidence: "page-state" },
+    { day: "2026-02-30" },
+  ])
+    assert.equal(validate({ ...rejected, ...bad }), "CONTRACT_INVALID");
+});

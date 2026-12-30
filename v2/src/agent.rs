@@ -261,8 +261,21 @@ pub fn review(db: &mut Connection, row: i64, step: &str) -> Result<()> {
 }
 
 pub fn authorize(db: &Connection, client: &str, allow: bool) -> Result<()> {
-    if !matches!(client, "cli" | "mcp") {
-        return Err("未知客户端".into());
+    if client != "cli" {
+        let now = crate::runner::now();
+        if !is_session(client, 12) {
+            return Err("未知客户端".into());
+        }
+        let n = db.execute(
+            "UPDATE permissions SET expires=?1 WHERE client=(
+            SELECT min(client) FROM permissions WHERE substr(client,1,16)=?2
+            AND length(client)=36 AND abs(expires)>?3 HAVING count(*)=1)",
+            params![if allow { now + 86400 } else { 0 }, client, now],
+        )?;
+        if n != 1 {
+            return Err("连接已过期，请重新连接".into());
+        }
+        return Ok(());
     }
     db.execute(
         "INSERT OR REPLACE INTO permissions VALUES(?,?)",
@@ -278,7 +291,48 @@ pub fn authorize(db: &Connection, client: &str, allow: bool) -> Result<()> {
     Ok(())
 }
 pub fn serve(db: &mut Connection, req: &Value, mcp: bool) -> Option<Value> {
-    let client = if mcp { "mcp" } else { "cli" };
+    serve_session(db, req, mcp, None)
+}
+
+fn is_session(client: &str, size: usize) -> bool {
+    client
+        .strip_prefix("mcp-")
+        .is_some_and(|s| s.len() == size && s.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+pub fn serve_session(
+    db: &mut Connection,
+    req: &Value,
+    mcp: bool,
+    session: Option<&str>,
+) -> Option<Value> {
+    let ts = crate::runner::now();
+    let client = if mcp {
+        session.filter(|s| is_session(s, 32)).unwrap_or("unpaired")
+    } else {
+        "cli"
+    };
+    if mcp && req.get("id").is_none() {
+        if req["method"] == "notifications/site-runner/disconnect" && client != "unpaired" {
+            db.execute("DELETE FROM permissions WHERE client=?", [client])
+                .ok()?;
+        }
+        return None;
+    }
+    let label = client.get(..16).unwrap_or(client);
+    if mcp && client != "unpaired" && req["method"] == "initialize" {
+        // A new stdio process must pair independently, even for identical clientInfo.
+        db.execute(
+            "DELETE FROM permissions WHERE client!='cli' AND abs(expires)<=?",
+            [ts],
+        )
+        .ok()?;
+        db.execute(
+            "INSERT OR IGNORE INTO permissions VALUES(?,?)",
+            params![client, -(ts + 600)],
+        )
+        .ok()?;
+    }
     let tool = if mcp { &req["params"] } else { req };
     let op = match tool["name"].as_str() {
         Some("contract") => "contract",
@@ -287,19 +341,19 @@ pub fn serve(db: &mut Connection, req: &Value, mcp: bool) -> Option<Value> {
         Some("trial_report") => "trial_report",
         _ => "other",
     };
-    let ts = crate::runner::now();
     let allowed = !matches!(op, "save_draft" | "trial_report")
-        || db
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM permissions WHERE client=? AND expires>?)",
-                params![client, ts],
-                |r| r.get::<_, bool>(0),
-            )
-            .unwrap_or(false);
+        || client != "unpaired"
+            && db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM permissions WHERE client=? AND expires>?)",
+                    params![client, ts],
+                    |r| r.get::<_, bool>(0),
+                )
+                .unwrap_or(false);
     let logged = db
         .execute(
             "INSERT INTO access_log VALUES(?,?,?,?)",
-            params![ts, client, op, allowed],
+            params![ts, label, op, allowed],
         )
         .is_ok();
     if !allowed || !logged {
@@ -309,5 +363,9 @@ pub fn serve(db: &mut Connection, req: &Value, mcp: bool) -> Option<Value> {
             json!({"error":"authorization required"})
         });
     }
-    dispatch(db, req, mcp)
+    let mut reply = dispatch(db, req, mcp)?;
+    if mcp && client != "unpaired" && req["method"] == "initialize" {
+        reply["result"]["instructions"]=json!(format!("Pair {label} in Site Runner Lab settings within 10 minutes for disabled drafts and trial reports."));
+    }
+    Some(reply)
 }

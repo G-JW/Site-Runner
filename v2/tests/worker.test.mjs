@@ -29,6 +29,39 @@ test("batch worker shares Edge, fences grants, releases context and exits on EOF
     assert.equal(r.writes, Number(id > 1));
     assert.equal(r.code, id === 1 ? "CANCELLED" : "CHECKED_IN");
   }
+  child.stdin.write(
+    JSON.stringify({
+      id: "live",
+      name: "ready",
+      day: "2026-12-29",
+      progress: true,
+    }) + "\n",
+  );
+  const stages = [];
+  let granted = false;
+  for (;;) {
+    const m = await receive();
+    if (m.intent === "live") {
+      assert.equal(stages.at(-1), "commit");
+      child.stdin.write(JSON.stringify({ grant: "live" }) + "\n");
+      granted = true;
+    } else if (m.progress === "live") {
+      assert.deepEqual(Object.keys(m).sort(), ["phase", "progress"]);
+      if (m.phase === "verify") assert.ok(granted);
+      stages.push(m.phase);
+    } else {
+      assert.equal(m.code, "CHECKED_IN");
+      break;
+    }
+  }
+  assert.deepEqual(stages, [
+    "open",
+    "identify",
+    "inspect",
+    "prepareAction",
+    "commit",
+    "verify",
+  ]);
   child.stdin.end();
   assert.equal((await exit)[0], 0);
 });

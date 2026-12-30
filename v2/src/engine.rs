@@ -244,7 +244,7 @@ pub fn finish_with_writes(
         "CHECKED_IN" if intent => ("done", code),
         "ALREADY_DONE" if !intent => ("done", code),
         "CONFIRMED_DONE" if intent || l.prior.is_some() => ("done", code),
-        "SITE_REJECTED" if intent => ("failed", code),
+        "SITE_REJECTED" if intent && writes == Some(1) => ("failed", code),
         _ if intent || l.prior == Some(false) => ("unknown", "SUBMISSION_UNKNOWN"),
         "LOGIN_REQUIRED"
         | "CHALLENGE_REQUIRED"

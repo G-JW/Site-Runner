@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import assert from "node:assert/strict";
@@ -138,4 +138,18 @@ test("legacy trials need explicit trust and distinguish normal returns from chec
     assert.equal(r.writes, 0);
     assert.equal((r.message || "").length, length);
   }
+});
+
+test("offline update verification refuses an unsigned envelope without opening the package", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "update-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "manifest.json");
+  writeFileSync(path, JSON.stringify({ payload: "e30=", signature: "AAAA" }));
+  const res = spawnSync(
+    process.env.RUNNER_CTL || "target/debug/runnerctl",
+    ["verify-update", path, join(dir, "missing")],
+    { encoding: "utf8" },
+  );
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /signature/);
 });

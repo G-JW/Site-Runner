@@ -72,6 +72,7 @@ struct Core {
     path: std::path::PathBuf,
     preview: Mutex<Option<site_runner_lab::history::Preview>>,
     status: Mutex<Value>,
+    activity: Mutex<Value>,
     rendered: AtomicBool,
     paused_channels: bool,
     settings: Option<channels::Settings>,
@@ -117,6 +118,7 @@ fn automation_paths(app: AppHandle) -> Result<Value, String> {
 fn status(app: AppHandle) -> Value {
     let core = app.state::<Core>();
     let mut s = core.status.lock().unwrap().clone();
+    s["activity"] = core.activity.lock().unwrap().clone();
     s["route"] = json!(core.route.lock().unwrap().take());
     s["version"] = json!(site_runner_lab::update::VERSION);
     s["simulation"] = json!(core.settings.is_none() && !core.paused_channels);
@@ -556,6 +558,10 @@ fn smoke_check(
     let summary = &s["days"][day(now())];
     let n = s["notices"].as_array().unwrap().len();
     println!("background: {summary}, deliveries: {n}");
+    let activity = h.state::<Core>().activity.lock().unwrap().clone();
+    if !activity["active"].is_null() || activity["serial"].as_u64().unwrap_or(0) <= 6 {
+        return Err("missing execution phases or stale activity".into());
+    }
     if summary["done"] != 2 || n != 3 || !h.webview_windows().is_empty() {
         return Err("background verification failed".into());
     }
@@ -716,6 +722,7 @@ fn main() {
                 route: Mutex::new(None),
                 tx,
                 status: Mutex::new(snapshot(&db)?),
+                activity: Mutex::new(Value::Null),
                 rendered: AtomicBool::new(false),
                 recorder: Default::default(),
                 scratch: Default::default(),
@@ -814,6 +821,14 @@ fn main() {
                 h.get_webview_window("main").unwrap().close()?;
             }
             std::thread::spawn(move || {
+                let handle = h.clone();
+                let serial = std::cell::Cell::new(0_u64);
+                site_runner_lab::runner::observe_runs(move |active| {
+                    serial.set(serial.get() + 1);
+                    let state = json!({"serial":serial.get(),"active":active});
+                    *handle.state::<Core>().activity.lock().unwrap() = state.clone();
+                    let _ = handle.emit("execution-phase", state);
+                });
                 let log = |event| {
                     if !smoke {
                         record(&dir, event)

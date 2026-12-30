@@ -262,6 +262,98 @@ fn legacy_settings(kind: &str, raw: &str) -> Option<crate::channels::Settings> {
     Some(c)
 }
 
+fn channel_source(source: &Path) -> Result<Connection> {
+    let file = source.join("before.sqlite");
+    if !file
+        .with_added_extension("sha256")
+        .symlink_metadata()?
+        .is_file()
+    {
+        return Err("需要带校验文件的备份".into());
+    }
+    verify(&file)?;
+    let db = read(&file)?;
+    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")?;
+    if db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? != 6 {
+        return Err("需要 v6 备份".into());
+    }
+    Ok(db)
+}
+
+// Show only allowlisted descriptions. Old channel names, URLs, tokens and
+// user-defined IDs can all contain private text.
+pub fn preview_channels(source: &Path) -> Result<Value> {
+    let db = channel_source(source)?;
+    let mut stmt=db.prepare("SELECT rowid,provider_type,event_policy,enabled,config_json FROM notification_channels ORDER BY rowid")?;
+    let mut rows = stmt.query([])?;
+    let mut items = Vec::new();
+    while let Some(row) = rows.next()? {
+        let kind = row.get_ref(1)?.as_str()?;
+        let policy = row.get_ref(2)?.as_str()?;
+        let enabled = row.get::<_, bool>(3)?;
+        let known = matches!(policy, "normal" | "alert" | "all");
+        let ready = known && enabled && legacy_settings(kind, row.get_ref(4)?.as_str()?).is_some();
+        items.push(json!({"number":row.get::<_,i64>(0)?,
+            "kind":if matches!(kind,"ntfy"|"webhook"){kind}else{"other"},
+            "policy":if known {policy}else{"other"},"enabled":enabled,"ready":ready}));
+    }
+    Ok(Value::Array(items))
+}
+
+/// Only a selected, sealed v6 backup may supply credentials. The review file
+/// deliberately has a different name from the live startup configuration.
+pub fn stage_selected_channels(source: &Path, dest: &Path, selected: &[String]) -> Result<Value> {
+    if !(1..=2).contains(&selected.len()) {
+        return Err("请选择一到两个渠道".into());
+    }
+    let db = channel_source(source)?;
+    let mut draft = json!({"scheduled":false,"desktop":false,"webhook_site_names":false});
+    for id in selected {
+        let (kind,policy,enabled,raw):(String,String,bool,String)=db.query_row(
+            "SELECT provider_type,event_policy,enabled,config_json FROM notification_channels WHERE rowid=?",
+            [id.parse::<i64>()?],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+        if !matches!(policy.as_str(), "normal" | "alert" | "all") {
+            return Err("请手动检查通知策略".into());
+        }
+        let settings = legacy_settings(&kind, &raw).ok_or("请手动检查通知配置")?;
+        match kind.as_str() {
+            "ntfy" if draft.get("ntfy_url").is_none() => {
+                draft["ntfy_url"] = json!(settings.ntfy_url);
+                draft["topic"] = json!(settings.topic);
+                draft["token"] = json!(settings.token);
+            }
+            "webhook" if draft.get("webhook").is_none() => {
+                draft["webhook"] = json!(settings.webhook);
+                draft["webhook_format"] = json!("legacy");
+            }
+            _ => return Err("每类渠道只能选择一个".into()),
+        }
+        if !enabled {
+            return Err("旧渠道未启用，请手动复核".into());
+        }
+        draft[format!("{kind}_manual")] = json!(policy);
+    }
+    crate::channels::validate_settings(
+        &serde_json::from_value(draft.clone()).map_err(|_| "渠道配置无效")?,
+    )?;
+    let mut dir = fs::DirBuilder::new();
+    let mut options = fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        dir.mode(0o700);
+        options.mode(0o600);
+    }
+    dir.create(dest)?;
+    let mut output = options
+        .write(true)
+        .create_new(true)
+        .open(dest.join("channels.review.json"))?;
+    output.write_all(&serde_json::to_vec_pretty(&draft)?)?;
+    output.sync_all()?;
+    Ok(json!({"staged":selected.len(),"enabled":0}))
+}
+
 /// Private SQLite snapshots are intentionally separate from portable rules.
 /// Never replace the live DB. Restore only into a newly created directory.
 pub fn snapshot_lab(source: &Path, destination: &Path, restore: bool) -> Result<Value> {

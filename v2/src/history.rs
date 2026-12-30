@@ -2,6 +2,19 @@ use crate::engine::Result;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 
+pub(crate) fn known(stage: &str) -> bool {
+    matches!(
+        stage,
+        "prepare"
+            | "open"
+            | "identify"
+            | "inspect"
+            | "commit"
+            | "verify"
+            | "reconcile"
+            | "prepareAction"
+    )
+}
 pub fn page(db: &Connection, day: &str, task: &str, status: &str, index: u32) -> Result<Value> {
     let mut stmt=db.prepare("SELECT j.id,j.task,a.started,a.phase,a.code,a.writes,a.generation,json_extract(j.spec,'$.source'),d.stage,d.evidence,d.opens,d.clicks,d.png IS NOT NULL,coalesce((SELECT entries FROM attempt_trace WHERE job=a.job AND generation=a.generation),'[]')
  FROM attempts a JOIN jobs j ON j.id=a.job LEFT JOIN attempt_details d ON d.job=a.job AND d.generation=a.generation
@@ -52,19 +65,6 @@ pub fn clean(db: &Connection, p: &Preview, now: i64) -> Result<usize> {
 pub fn capture(db: &Connection, id: i64, generation: i64, v: &Value) -> Result<()> {
     let stage = v["phase"].as_str().unwrap_or("");
     let evidence = v["evidence"].as_str().unwrap_or("");
-    let known = |stage: &str| {
-        matches!(
-            stage,
-            "prepare"
-                | "open"
-                | "identify"
-                | "inspect"
-                | "commit"
-                | "verify"
-                | "reconcile"
-                | "prepareAction"
-        )
-    };
     if !known(stage) || !matches!(evidence, "page-state" | "daily-status") {
         return Err("未知诊断字段".into());
     }

@@ -115,7 +115,7 @@ pub fn snapshot(db: &Connection) -> Result<Value> {
     let audit=rows(db,"SELECT json_group_array(json_object('at',at,'client',client,'op',operation,'allowed',allowed)) FROM (SELECT * FROM access_log ORDER BY rowid DESC LIMIT 20)")?;
     let permissions = rows(
         db,
-        "SELECT json_group_object(client,expires) FROM permissions",
+        "SELECT json_group_object(substr(client,1,16),expires) FROM permissions WHERE client='cli' OR (client LIKE 'mcp-%' AND length(client)=36 AND abs(expires)>unixepoch())",
     )?;
     let routes = rows(
         db,

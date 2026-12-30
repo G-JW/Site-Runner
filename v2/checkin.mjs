@@ -14,10 +14,19 @@ export function validate(v) {
     ].includes(v.phase) ||
     typeof v.day !== "string" ||
     !/^\d{4}-\d{2}-\d{2}$/.test(v.day) ||
+    !Number.isFinite(Date.parse(v.day)) ||
+    new Date(v.day).toISOString().slice(0, 10) !== v.day ||
     !["daily-status", "page-state"].includes(v.evidence) ||
     ![0, 1].includes(v.clicks)
   )
     return "CONTRACT_INVALID";
+  if (v.code === "SITE_REJECTED") {
+    return v.phase === "reconcile" &&
+      v.evidence === "daily-status" &&
+      v.clicks === 1
+      ? v.code
+      : "CONTRACT_INVALID";
+  }
   if (contract.success.includes(v.code)) {
     const required = {
       CHECKED_IN: "verify",
@@ -42,6 +51,7 @@ export async function checkin(
   { url, day, profile, entry, button, readOnly = false },
   permit,
   arm,
+  progress,
 ) {
   const until = Date.now() + 30000;
   let phase = "prepare",
@@ -52,6 +62,7 @@ export async function checkin(
   function enter(next) {
     if (next !== phase)
       trace.push([next, Math.round(performance.now() - started)]);
+    if (next !== phase) progress?.(next);
     phase = next;
   }
   const result = (code, evidence = "page-state") => ({
@@ -185,7 +196,7 @@ export async function checkin(
       if (state.done === true && !state.rejected)
         return result("CONFIRMED_DONE", "daily-status");
       if (state.done === false && state.rejected === true)
-        return result("SITE_REJECTED");
+        return result("SITE_REJECTED", "daily-status");
     }
     return result("SUBMISSION_UNKNOWN");
   } catch (e) {

@@ -157,10 +157,11 @@ window.englishLabels = {
   暂不: "Later",
   通知: "Notifications",
   "本机 Agent 接入": "Local Agent access",
-  "默认关闭草稿写入。授权后，此电脑上当前用户的相应接口可在 24 小时内提交禁用模拟草稿。试运行与启用分别需要在自动化页确认。":
-    "Draft writing is off by default. Grant 24-hour access to submit disabled drafts. Confirm trials and activation separately in Automation.",
-  "授权覆盖同一用户下该接口的所有客户端，也允许凭草稿和请求编号查询模拟试运行。请仅授权可信客户端。":
-    "This grant covers all clients using the interface under your account. It includes trial reports by draft and request ID. Only authorize trusted clients.",
+  "默认关闭草稿写入。授权后可提交禁用草稿和查询模拟试运行报告。试运行与启用分别需要在自动化页确认。":
+    "Draft access is off by default. A grant permits disabled drafts and trial reports. Confirm trials and activation separately in Automation.",
+  "CLI 授权覆盖当前用户的命令行客户端。MCP 按连接授权，请核对初始化返回的配对码，重连后需重新授权。":
+    "CLI access covers this user's command-line clients. Check the MCP pairing code from initialization and grant each connection separately, including reconnects.",
+  "等待配对至 ": "Pair by ",
   "最近 20 次接口权限检查": "Last 20 permission checks",
   本地历史: "Local history",
   "仅清理已结束的尝试明细，保留每日统计、未决提交及防重记录。预览有效期为 10 分钟。":

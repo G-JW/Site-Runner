@@ -1,7 +1,7 @@
 use serde_json::json;
 use site_runner_lab::{agent, engine};
 use std::{
-    io::{self, BufRead},
+    io::{self, BufRead, Read},
     path::PathBuf,
 };
 fn main() -> engine::Result<()> {
@@ -63,6 +63,36 @@ fn main() -> engine::Result<()> {
         println!("{report}");
         return Ok(());
     }
+    if mode == "verify-update" {
+        let envelope = PathBuf::from(args.next().ok_or("missing manifest")?);
+        let package = PathBuf::from(args.next().ok_or("missing artifact")?);
+        if args.next().is_some() {
+            return Err("unexpected argument".into());
+        }
+        println!(
+            "{}",
+            site_runner_lab::update::verify_package(&envelope, &package)?
+        );
+        return Ok(());
+    }
+    if mode == "preview-channels" {
+        let source = PathBuf::from(args.next().ok_or("missing shadow directory")?);
+        if args.next().is_some() {
+            return Err("unexpected argument".into());
+        }
+        println!("{}", site_runner_lab::migration::preview_channels(&source)?);
+        return Ok(());
+    }
+    if mode == "stage-channels" {
+        let source = PathBuf::from(args.next().ok_or("missing shadow directory")?);
+        let dest = PathBuf::from(args.next().ok_or("missing review directory")?);
+        let selected: Vec<_> = args.collect();
+        println!(
+            "{}",
+            site_runner_lab::migration::stage_selected_channels(&source, &dest, &selected)?
+        );
+        return Ok(());
+    }
     if mode == "shadow" || mode == "rollback" {
         let first = PathBuf::from(args.next().ok_or("missing path")?);
         let report = if mode == "shadow" {
@@ -81,18 +111,38 @@ fn main() -> engine::Result<()> {
         std::process::exit(2)
     }
     let dir = PathBuf::from(args.next().ok_or("missing lab directory")?);
-    for line in io::stdin().lock().lines() {
-        let line = line?;
-        if line.len() > 16384 {
-            std::process::exit(2)
+    let session = if mode == "mcp" {
+        Some(rusqlite::Connection::open_in_memory()?.query_row(
+            "SELECT 'mcp-' || hex(randomblob(16))",
+            [],
+            |r| r.get::<_, String>(0),
+        )?)
+    } else {
+        None
+    };
+    let mut input = io::stdin().lock();
+    let mut connected = false;
+    loop {
+        let mut line = String::new();
+        let bytes = input.by_ref().take(16387).read_line(&mut line)?;
+        if bytes == 0 {
+            if !connected {
+                break;
+            }
+            connected = false;
+            line = json!({"method":"notifications/site-runner/disconnect"}).to_string();
         }
-        let Ok(request) = serde_json::from_str(&line) else {
+        if bytes >= 16387 || line.trim_end_matches(['\n', '\r']).len() > 16384 {
+            return Err("request too large".into());
+        }
+        let Ok(request) = serde_json::from_str::<serde_json::Value>(&line) else {
             println!(
                 "{}",
                 json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}})
             );
             continue;
         };
+        connected |= session.is_some() && request["method"] == "initialize";
         let lock = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -100,14 +150,18 @@ fn main() -> engine::Result<()> {
             .truncate(false)
             .open(dir.join("runner.lock"))?;
         if fs2::FileExt::try_lock_exclusive(&lock).is_err() {
-            if let Some(reply) = site_runner_lab::mailbox::forward(&dir, &request, mode == "mcp")? {
+            if let Some(reply) =
+                site_runner_lab::mailbox::forward(&dir, &request, session.as_deref())?
+            {
                 println!("{reply}")
             }
             continue;
         }
         let mut db = rusqlite::Connection::open(dir.join("runner.sqlite"))?;
         engine::init(&db)?;
-        if let Some(reply) = agent::serve(&mut db, &request, mode == "mcp") {
+        if let Some(reply) =
+            agent::serve_session(&mut db, &request, mode == "mcp", session.as_deref())
+        {
             println!("{reply}")
         }
     }

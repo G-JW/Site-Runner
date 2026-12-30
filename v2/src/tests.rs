@@ -1343,3 +1343,57 @@ fn legacy_webhook_preserves_batch_and_event_time() {
         );
     }
 }
+
+#[test]
+fn mcp_pairing_only_grants_a_single_pending_transport() {
+    use crate::agent::*;
+    use serde_json::json;
+    let mut db = setup();
+    let key = "mcp-0123456789ABCDEF0123456789ABCDEF";
+    let label = &key[..16];
+    let hello = json!({"id":1,"method":"initialize","jsonrpc":"2.0"});
+    assert!(authorize(&db, label, true).is_err());
+    assert!(authorize(&db, "mcp", true).is_err());
+    let init = serve_session(&mut db, &hello, true, Some(key)).unwrap();
+    assert!(init.to_string().contains(label));
+    let snapshot = crate::dashboard::snapshot(&db).unwrap();
+    assert!(snapshot["permissions"][label].as_i64().unwrap() < 0);
+    assert!(!snapshot.to_string().contains(key));
+    authorize(&db, label, true).unwrap();
+    let request = json!({"id":2,"method":"tools/call","jsonrpc":"2.0","params":{"name":"save_draft","arguments":{"id":"test","request":"test","expected":0,"name":"ready","version":"checkin/v2","cron":"0 9 * * *"}}});
+    assert_ne!(
+        serve_session(&mut db, &request, true, Some(key)).unwrap()["result"]["isError"],
+        true
+    );
+    authorize(&db, label, false).unwrap();
+    assert_eq!(
+        serve_session(&mut db, &request, true, Some(key)).unwrap()["result"]["isError"],
+        true
+    );
+    db.execute("UPDATE permissions SET expires=-1", []).unwrap();
+    assert!(authorize(&db, label, true).is_err());
+}
+
+#[test]
+fn rejection_without_a_recorded_write_stays_unknown() {
+    for (writes, expected) in [
+        (None, "SUBMISSION_UNKNOWN"),
+        (Some(0), "SUBMISSION_UNKNOWN"),
+        (Some(1), "SITE_REJECTED"),
+    ] {
+        let mut db = setup();
+        let id = add(&mut db, "one", "A", 0);
+        let lease = claim(&mut db, id, 1).unwrap().unwrap();
+        assert!(permit(&mut db, &lease, 2).unwrap());
+        finish_with_writes(&mut db, &lease, 3, "SITE_REJECTED", writes).unwrap();
+        assert_eq!(
+            db.query_row("SELECT code FROM jobs WHERE id=?", [id], |r| r
+                .get::<_, String>(0))
+                .unwrap(),
+            expected
+        );
+        assert!(retry(&mut db, id, 4).unwrap());
+        let next = claim(&mut db, id, 5).unwrap().unwrap();
+        assert!(!permit(&mut db, &next, 6).unwrap());
+    }
+}

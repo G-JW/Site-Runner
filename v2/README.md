@@ -23,6 +23,10 @@
 
 失败截图仅来自隔离的模拟页面，按需在历史中查看。自动清理默认关闭。启用后首次清理不早于一天后，核心空闲时按所选天数清理尝试及相应截图。设置页可手动查询 GitHub 的正式版信息，验证版不会下载或安装旧版更新。
 
+`runnerctl verify-update <签名清单> <本机平台安装包>` 只做离线校验，不解包、不安装。沿用旧版公开 Ed25519 验签密钥和签名信封结构。验证版使用独立 schema 2，拒绝旧版 Electron 清单、预发布版、非本主版本和非升级版本。每个平台和架构只能有一个包，名称按 Site-Runner-版本-平台-架构.扩展名 校验，平台与扩展名分别为 darwin/zip、win32/exe、linux/AppImage。Linux 格式为本次验证假设，正式发布前仍需确认。检查文件长度和 SHA-256，结果仅对应检查时的文件，安装前必须重新校验。没有发布正式 2.0 清单或安装包。
+
+运行时窗口显示当前任务与执行阶段。关窗不会中断，重开可读取当前阶段。阶段信息只接受固定字段，完成或异常退出执行器后清除。
+
 ## 构建与回归
 
 从仓库根目录运行。需要 Rust stable、Tauri 2 系统依赖、Node 24、pnpm 和 Microsoft Edge。以下命令使用 POSIX shell。
@@ -65,7 +69,7 @@ node v2/mac-lab.mjs
 {"name":"validate","arguments":{"version":"checkin/v2","id":"example","expected":0,"request":"example-1","name":"site","cron":"","site":{"url":"https://example.invalid/visit"}}}
 ```
 
-save_draft 复用 validate 参数，默认拒绝。设置里可按 CLI 或 MCP 接口授权 24 小时或撤销。同一接口内不区分进程身份。草稿保存后仍禁用，试运行和激活分开确认。授权期间可用 trial_report 传入 id 和 request 查询试运行结果。设置页展示最近 20 次权限检查。契约见 [contract.json](contract.json)。
+save_draft 复用 validate 参数，默认拒绝。「设置 → 本机 Agent 接入」中，CLI 的 24 小时授权覆盖当前用户的命令行调用。MCP 客户端先发送 initialize，在响应的 result.instructions 中查看 mcp- 开头的配对码。请在 10 分钟内核对配对码并单独授权该连接，最长有效 24 小时，可提前撤销。正常关闭标准输入会清除授权。意外退出的记录可能保留至过期，新进程无法复用。旧版 MCP 接口级授权不再生效。配对用于区分本机连接，不能防御能直接修改当前用户数据库的程序。草稿保存后仍禁用，试运行和激活分开确认。授权期间可用 trial_report 传入 id 和 request 查询试运行结果。设置页展示最近 20 次权限检查。契约见 [contract.json](contract.json)。
 
 ## 通知
 
@@ -78,6 +82,8 @@ save_draft 复用 validate 参数，默认拒绝。设置里可按 CLI 或 MCP �
 `runnerctl backup-lab <验证库文件> <全新目录>` 将 SQLite 一致性副本写入 snapshot.sqlite。`runnerctl restore-lab <snapshot.sqlite> <全新目录>` 在新目录创建暂停状态的 runner.sqlite，保留防重登记，取消待发消息、未开始的手动任务、历史清理策略和 Agent 授权。恢复副本不会自动替换工作库。不包含外置配置文件和外部浏览器档案。数据库可能包含模板、截图或旧库私密配置，请仅在受保护的本地目录使用。恢复历史副本之前必须另行保留并核对快照之后的动作，避免重复操作。
 
 旧版影子迁移演练使用 `runnerctl shadow <合成的旧库文件> <全新目录>`，用 `runnerctl rollback <影子目录>` 输出恢复副本。渠道只建立停用的映射和复核清单，旧格式、请求头和授权需要复查。不要直接替换日常数据库。
+
+使用 `runnerctl preview-channels <影子目录>` 核对备份中的渠道编号、类型、原策略、原启用状态和是否支持转换。只在同一份可信备份上使用 `runnerctl stage-channels <影子目录> <全新私有目录> <编号> [另一编号]`，每类最多选一个 ready 为 true 的渠道。两步均校验 before.sqlite 的校验和，拒绝未启用或不支持的配置。生成的 channels.review.json 含明文凭据，禁止分享、同步或提交。Unix 目录权限 700，文件权限 600，Windows 请使用仅自己可访问的目录。原策略仅映射到手动通知，计划通知和站点名发送关闭。程序不会加载审核文件，也不会在转换时测试或激活渠道。
 
 ## 旧版便携文件
 

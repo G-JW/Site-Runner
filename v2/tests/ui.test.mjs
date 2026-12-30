@@ -78,6 +78,7 @@ test("Calendar and drafts in Edge", { timeout: 60000 }, async (t) => {
       ],
       attempts: [],
       daily: { hour: 9, minute: 0, enabled: true },
+      permissions: { "mcp-ABCDEF123456": -Math.floor(Date.now() / 1000) - 600 },
       drafts: [
         {
           row: 2,
@@ -175,6 +176,8 @@ test("Calendar and drafts in Edge", { timeout: 60000 }, async (t) => {
       event: {
         listen: async (name, callback) => {
           if (name === "changed") window.update = callback;
+          else if (name === "execution-phase")
+            window.phase = (payload) => callback({ payload });
           else window.onRecorded = callback;
         },
       },
@@ -204,6 +207,15 @@ test("Calendar and drafts in Edge", { timeout: 60000 }, async (t) => {
     ).toBeTruthy();
   }
   await page.locator("[data-view=plans]").click();
+  await page.evaluate(() =>
+    window.phase({ serial: 2, active: { task: "ready", phase: "verify" } }),
+  );
+  await expect(page.locator("#activity")).toContainText("运行中 · 示例 · 核验");
+  await page.evaluate(() => {
+    window.phase({ serial: 3, active: null });
+    window.phase({ serial: 1, active: { task: "ready", phase: "open" } });
+  });
+  await expect(page.locator("#activity")).toBeHidden();
   const pending = page.locator("#drafts .line").filter({ hasText: "pending" });
   await expect(pending).toContainText("重置时区");
   await expect(pending.getByRole("button")).toHaveCount(2);
@@ -303,6 +315,9 @@ test("Calendar and drafts in Edge", { timeout: 60000 }, async (t) => {
   await page.locator("#query").fill("其他");
   await expect(page.locator("#moveBar")).toBeHidden();
   await page.locator("[data-view=settings]").click();
+  await expect(page.locator("#permissions")).toContainText(
+    "mcp-ABCDEF123456 · 等待配对至",
+  );
   await page.locator("#guide summary").click();
   await page.locator("#generateGuide").click();
   await expect(page.locator("#guideOutput textarea").nth(1)).toHaveValue(

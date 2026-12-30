@@ -8,6 +8,35 @@ use std::{
     time::{Duration, Instant},
 };
 
+// The desktop coordinator owns a serial execution loop. Headless invocations
+// and separate test threads do not inherit its observer.
+type Observer = Box<dyn Fn(Value)>;
+thread_local! {
+    static OBSERVER:std::cell::OnceCell<Observer> = const {std::cell::OnceCell::new()};
+}
+pub fn observe_runs(send: impl Fn(Value) + 'static) {
+    OBSERVER.with(|slot| {
+        let _ = slot.set(Box::new(send));
+    });
+}
+fn report(l: &Lease, phase: &str) {
+    OBSERVER.with(|slot| {
+        if let Some(send) = slot.get() {
+            send(json!({"job":l.id,"generation":l.generation,"task":l.task.id,"phase":phase}));
+        }
+    });
+}
+struct Active;
+impl Drop for Active {
+    fn drop(&mut self) {
+        OBSERVER.with(|slot| {
+            if let Some(send) = slot.get() {
+                send(Value::Null)
+            }
+        });
+    }
+}
+
 pub fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
@@ -40,6 +69,8 @@ impl Batch {
         let Some(l) = claim(db, id, now())? else {
             return Ok(());
         };
+        let _active = Active;
+        report(&l, "prepare");
         let session = format!("sim-login:{}", json!([l.task.browser, l.task.profile]));
         let authenticated = login
             || (l.task.adapter == "login"
@@ -114,7 +145,7 @@ impl Batch {
         writeln!(
             input,
             "{}",
-            json!({"id":id,"diagnostics":true,"visit":l.task.visit,"browser":l.task.browser,"headed":headed,"name":l.task.adapter,"day":l.business,"readOnly":l.prior.is_some(),"login":login})
+            json!({"id":id,"progress":OBSERVER.with(|slot|slot.get().is_some()),"diagnostics":true,"visit":l.task.visit,"browser":l.task.browser,"headed":headed,"name":l.task.adapter,"day":l.business,"readOnly":l.prior.is_some(),"login":login})
         )?;
         let deadline =
             Instant::now() + Duration::from_secs(if l.task.visit.is_some() { 95 } else { 35 });
@@ -124,6 +155,14 @@ impl Batch {
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
         {
             let v: Value = serde_json::from_str(&line)?;
+            if v["progress"] == id {
+                let stage = v["phase"].as_str().ok_or("missing phase")?;
+                if !crate::history::known(stage) || v.as_object().map(|o| o.len()) != Some(2) {
+                    return Err("invalid phase".into());
+                }
+                report(l, stage);
+                continue;
+            }
             if v["intent"] == id {
                 if granted || !permit(db, l, now())? {
                     return Err("permission denied".into());
@@ -156,6 +195,13 @@ impl Batch {
                             && v["phase"] == "open"
                             && v["evidence"] == "page-state"
                             && v["opens"] == 1
+                    }
+                    "SITE_REJECTED" => {
+                        granted
+                            && clicks == 1
+                            && writes == 1
+                            && v["phase"] == "reconcile"
+                            && v["evidence"] == "daily-status"
                     }
                     "CHECKED_IN" => {
                         granted

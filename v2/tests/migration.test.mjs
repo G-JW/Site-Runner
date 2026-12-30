@@ -5,6 +5,7 @@ import {
   readFileSync,
   writeFileSync,
   existsSync,
+  statSync,
 } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -99,6 +100,38 @@ test("shadow a synthetic v6 WAL database and restore with automation paused", (t
   db.exec("INSERT INTO actions VALUES('synthetic',1,1,1,0)");
   db.close();
   assert.ok(existsSync(join(dir, "before.sqlite.sha256")));
+  const preview = ctl("preview-channels", dir);
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.doesNotMatch(
+    preview.stdout + preview.stderr,
+    /synthetic-marker|fixture.invalid|demo|lab/,
+  );
+  assert.deepEqual(
+    JSON.parse(preview.stdout).map((c) => c.ready),
+    [false, true, false, true],
+  );
+  const review = join(root, "review");
+  assert.equal(ctl("stage-channels", dir, review, "3").status, 1);
+  assert.equal(ctl("stage-channels", dir, review, "4", "4").status, 1);
+  assert.ok(!existsSync(review));
+  const staged = ctl("stage-channels", dir, review, "2", "4");
+  assert.equal(staged.status, 0, staged.stderr);
+  assert.doesNotMatch(
+    staged.stdout + staged.stderr,
+    /synthetic-marker|fixture.invalid/,
+  );
+  const draft = join(review, "channels.review.json");
+  assert.ok(!existsSync(join(review, "channels.private.json")));
+  if (process.platform !== "win32")
+    assert.equal(statSync(draft).mode & 0o777, 0o600);
+  const settings = JSON.parse(readFileSync(draft, "utf8"));
+  assert.equal(settings.ntfy_manual, "alert");
+  assert.equal(settings.webhook_manual, "all");
+  assert.equal(settings.webhook_format, "legacy");
+  assert.equal(settings.token, "synthetic-marker");
+  assert.equal(settings.scheduled, false);
+  assert.equal(settings.webhook_site_names, false);
+  assert.equal(ctl("stage-channels", dir, review, "2").status, 1);
   const rollback = ctl("rollback", dir);
   assert.equal(rollback.status, 0, rollback.stderr);
   assert.equal(JSON.parse(rollback.stdout).unresolved, 1);
@@ -116,6 +149,11 @@ test("shadow a synthetic v6 WAL database and restore with automation paused", (t
     1,
   );
   restored.close();
+  writeFileSync(join(dir, "before.sqlite.sha256"), "0".repeat(64));
+  const rejected = join(root, "untrusted");
+  assert.equal(ctl("preview-channels", dir).status, 1);
+  assert.equal(ctl("stage-channels", dir, rejected, "2").status, 1);
+  assert.ok(!existsSync(rejected));
 });
 test("private snapshot restores to a paused copy without replay or inherited permissions", (t) => {
   const root = mkdtempSync(join(tmpdir(), "lab-archive-"));

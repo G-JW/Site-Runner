@@ -12,6 +12,7 @@ export async function scenario(
     visit = null,
   },
   permit,
+  progress,
 ) {
   if (!/^\d{4}-\d\d-\d\d$/.test(day)) throw Error("day");
   let writes = 0,
@@ -96,6 +97,7 @@ export async function scenario(
     });
     const page = await context.newPage();
     if (visit) {
+      progress?.("open");
       const outcome = (code) => ({
         version: "visit",
         trace: [["open", 0]],
@@ -147,6 +149,7 @@ export async function scenario(
         () => {
           armed = true;
         },
+        progress,
       );
     // Only this synthetic fixture can produce an image. Never capture a
     // redirect target or any page from a persistent account context.

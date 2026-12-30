@@ -361,16 +361,6 @@ async function loadPage() {
           (a.writes ?? tr("未知")),
       );
       if (a.stage) {
-        const stages = {
-          prepare: tr("准备"),
-          open: tr("访问"),
-          identify: tr("身份判断"),
-          inspect: tr("状态判断"),
-          prepareAction: tr("提交前复查"),
-          commit: tr("提交"),
-          verify: tr("核验"),
-          reconcile: tr("只读核对"),
-        };
         if (a.trace?.length) {
           const details = make(item, "details", "");
           make(details, "summary", tr("执行过程"));
@@ -493,6 +483,32 @@ el("clean").onclick = async () => {
     el("cleanInfo").textContent = String(e);
   }
 };
+const stages = {
+  prepare: tr("准备"),
+  open: tr("访问"),
+  identify: tr("身份判断"),
+  inspect: tr("状态判断"),
+  prepareAction: tr("提交前复查"),
+  commit: tr("提交"),
+  verify: tr("核验"),
+  reconcile: tr("只读核对"),
+};
+
+let activitySerial = 0;
+function renderActivity(state) {
+  if (!state || state.serial <= activitySerial) return;
+  activitySerial = state.serial;
+  const running = state.active;
+  const line = el("activity");
+  line.hidden = !running;
+  line.textContent = running
+    ? [
+        tr("运行中"),
+        names[running.task] || running.task,
+        stages[running.phase],
+      ].join(" · ")
+    : "";
+}
 async function refresh() {
   data = await invoke("status");
   el("notice").textContent = data.error || "";
@@ -547,6 +563,7 @@ async function refresh() {
   if (!data.error && data.notices.some((n) => n.state === "failed"))
     el("notice").textContent = tr("有通知未送达，请在记录中查看。");
   for (const s of data.sites) names[s.id] = s.name;
+  renderActivity(data.activity);
   el("audit").replaceChildren();
   for (const row of data.audit || [])
     make(
@@ -573,15 +590,24 @@ async function refresh() {
       (policy.last ? tr(" · 上次清理 ") + policy.removed + tr(" 条") : "")
     : tr("自动清理已关闭");
   el("permissions").replaceChildren();
-  for (const client of ["cli", "mcp"]) {
+  for (const client of [
+    "cli",
+    ...Object.keys(data.permissions ?? {}).filter((k) =>
+      /^mcp-[A-F0-9]{12}$/.test(k),
+    ),
+  ]) {
     const expires = data.permissions?.[client] || 0;
     const allowed = expires * 1000 > Date.now();
     const row = make(
       el("permissions"),
       "div",
-      client.toUpperCase() +
+      (client === "cli" ? "CLI" : client) +
         " · " +
-        (allowed ? tr("可提交草稿至 ") + time(expires) : tr("只读")),
+        (allowed
+          ? tr("可提交草稿至 ") + time(expires)
+          : expires < 0
+            ? tr("等待配对至 ") + time(-expires)
+            : tr("只读")),
       "line row",
     );
     button(row, allowed ? tr("撤销") : tr("授权 24 小时"), () =>
@@ -1130,7 +1156,10 @@ el("import").onclick = async () => {
     el("importError").textContent = String(e);
   }
 };
-listen("changed", refresh).then(refresh);
+Promise.all([
+  listen("execution-phase", (e) => renderActivity(e.payload)),
+  listen("changed", refresh),
+]).then(refresh);
 
 // Legacy templates remain inert. No source is sent to the scheduling worker.
 const fields = {

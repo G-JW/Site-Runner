@@ -32,14 +32,19 @@ pub fn process(db: &mut Connection, root: &Path, id: &str) -> Result<()> {
     let file = root.join(format!("in-{id}"));
     let envelope = read(&file)?;
     fs::remove_file(file)?;
-    let reply =
-        agent::serve(db, &envelope["request"], envelope["mcp"] == true).unwrap_or(Value::Null);
+    let reply = agent::serve_session(
+        db,
+        &envelope["request"],
+        envelope["mcp"] == true,
+        envelope["session"].as_str(),
+    )
+    .unwrap_or(Value::Null);
     let tmp = root.join(format!("tmp-{id}"));
     write(&tmp, &reply)?;
     fs::rename(tmp, root.join(format!("out-{id}")))?;
     Ok(())
 }
-pub fn forward(root: &Path, req: &Value, mcp: bool) -> Result<Option<Value>> {
+pub fn forward(root: &Path, req: &Value, session: Option<&str>) -> Result<Option<Value>> {
     let default = dirs::data_dir()
         .ok_or("no data directory")?
         .join("com.siterunner.lab");
@@ -50,7 +55,10 @@ pub fn forward(root: &Path, req: &Value, mcp: bool) -> Result<Option<Value>> {
         .query_row("SELECT hex(randomblob(16))", [], |r| r.get::<_, String>(0))?;
     let input = root.join(format!("in-{id}"));
     let output = root.join(format!("out-{id}"));
-    write(&input, &json!({"request":req,"mcp":mcp}))?;
+    write(
+        &input,
+        &json!({"request":req,"mcp":session.is_some(),"session":session}),
+    )?;
     let binary = std::env::current_exe()?
         .with_file_name(format!("site-runner-lab{}", std::env::consts::EXE_SUFFIX));
     let sent = Command::new(binary)

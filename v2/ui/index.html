@@ -15,6 +15,7 @@
   </header>
   <main>
     <div id="notice" role="alert"></div>
+    <p id="activity" role="status" hidden></p>
     <div id="home" class="panel">
       <section>
         <div class="row">
@@ -184,12 +185,12 @@
       <hr />
       <h3>本机 Agent 接入</h3>
       <p>
-        默认关闭草稿写入。授权后，此电脑上当前用户的相应接口可在 24
-        小时内提交禁用模拟草稿。试运行与启用分别需要在自动化页确认。
+        默认关闭草稿写入。授权后可提交禁用草稿和查询模拟试运行报告。试运行与启用分别需要在自动化页确认。
       </p>
       <div id="permissions"></div>
       <p>
-        授权覆盖同一用户下该接口的所有客户端，也允许凭草稿和请求编号查询模拟试运行。请仅授权可信客户端。
+        CLI 授权覆盖当前用户的命令行客户端。MCP
+        按连接授权，请核对初始化返回的配对码，重连后需重新授权。
       </p>
       <details>
         <summary>最近 20 次接口权限检查</summary>
