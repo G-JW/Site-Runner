@@ -2,7 +2,69 @@
 use crate::engine::{init, Result};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
-use std::{fs, path::Path};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::Path,
+};
+
+fn checksum(file: &Path) -> Result<String> {
+    if !file.symlink_metadata()?.is_file() {
+        return Err("regular snapshot required".into());
+    }
+    let mut data = fs::File::open(file)?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0; 65536];
+    loop {
+        let n = data.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+    }
+    Ok(hash
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+fn seal(file: &Path) -> Result<()> {
+    let digest = checksum(file)?;
+    let mut out = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(file.with_added_extension("sha256"))?;
+    out.write_all(digest.as_bytes())?;
+    out.sync_all()?;
+    Ok(())
+}
+
+fn verify(file: &Path) -> Result<()> {
+    let side = file.with_added_extension("sha256");
+    match side.symlink_metadata() {
+        Ok(meta) if meta.is_file() && meta.len() == 64 => {
+            if fs::read_to_string(&side)? != checksum(file)? {
+                return Err("snapshot checksum mismatch".into());
+            }
+            for suffix in ["-wal", "-journal"] {
+                let mut path = file.as_os_str().to_owned();
+                path.push(suffix);
+                match fs::symlink_metadata(path) {
+                    Ok(m) if m.is_file() && m.len() == 0 => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    _ => return Err("snapshot has pending changes".into()),
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("legacy snapshot: no checksum")
+        }
+        _ => return Err("invalid snapshot checksum file".into()),
+    }
+    Ok(())
+}
 
 fn check(db: &Connection) -> Result<()> {
     if db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? != "ok"
@@ -54,7 +116,12 @@ pub fn shadow(source: &Path, dir: &Path) -> Result<Value> {
     }
     let backup = copy(&original, &dir.join("before.sqlite"))?;
     let shadow = copy(&backup, &dir.join("runner.sqlite"))?;
+    seal(&dir.join("before.sqlite"))?;
     init(&shadow)?;
+    shadow.execute(
+        "INSERT INTO preferences VALUES('paused_at',?)",
+        [crate::runner::now()],
+    )?;
     shadow.execute_batch("CREATE VIEW legacy_plan AS SELECT s.id,
  CASE WHEN s.enabled=0 THEN 'disabled'
  WHEN coalesce((SELECT value FROM settings WHERE key='dailyRunEnabled'),'true')!='false' THEN 'daily'
@@ -92,6 +159,7 @@ pub fn rollback(dir: &Path) -> Result<Value> {
         .truncate(false)
         .open(dir.join("runner.lock"))?;
     fs2::FileExt::try_lock_exclusive(&lock)?;
+    verify(&dir.join("before.sqlite"))?;
     let after = copy(
         &read(&dir.join("runner.sqlite"))?,
         &dir.join("after.sqlite"),
@@ -100,6 +168,7 @@ pub fn rollback(dir: &Path) -> Result<Value> {
         after.query_row("SELECT count(*) FROM actions WHERE confirmed=0", [], |r| {
             r.get::<_, i64>(0)
         })?;
+    seal(&dir.join("after.sqlite"))?;
     let restored = copy(
         &read(&dir.join("before.sqlite"))?,
         &dir.join("restore.sqlite"),
@@ -196,6 +265,9 @@ fn legacy_settings(kind: &str, raw: &str) -> Option<crate::channels::Settings> {
 /// Private SQLite snapshots are intentionally separate from portable rules.
 /// Never replace the live DB. Restore only into a newly created directory.
 pub fn snapshot_lab(source: &Path, destination: &Path, restore: bool) -> Result<Value> {
+    if restore {
+        verify(source)?;
+    }
     let original = read(source)?;
     for table in [
         "actions",
@@ -214,6 +286,18 @@ pub fn snapshot_lab(source: &Path, destination: &Path, restore: bool) -> Result<
     {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
+    }
+    let size = original.query_row(
+        "SELECT page_count * page_size FROM pragma_page_count,pragma_page_size",
+        [],
+        |r| r.get::<_, u64>(0),
+    )?;
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    if fs2::available_space(parent)? < size.saturating_mul(2).saturating_add(16777216) {
+        return Err("insufficient disk space".into());
     }
     builder.create(destination)?;
     let name = if restore {
@@ -246,5 +330,9 @@ pub fn snapshot_lab(source: &Path, destination: &Path, restore: bool) -> Result<
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
+    drop(target);
+    if !restore {
+        seal(&destination.join(name))?;
+    }
     Ok(json!({"restoredPaused":restore,"actions":actions,"unresolved":unknown}))
 }

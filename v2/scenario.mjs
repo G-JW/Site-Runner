@@ -22,13 +22,14 @@ export async function scenario(
   const fixture = createServer((req, res) => {
     if (req.url === "/state") {
       if (name === "offline") return res.destroy();
+      if (name === "stale503") res.statusCode = 503;
       return res.end(
         JSON.stringify({
           account: "A",
-          logged,
+          logged: name === "notLogged" ? "false" : logged,
           day,
           done,
-          rejected: name === "rejected",
+          rejected: name === "rejected" || name === "contradiction",
         }),
       );
     }
@@ -36,7 +37,12 @@ export async function scenario(
       writes++;
       if (!["offline", "empty", "rejected"].includes(name)) done = true;
       if (name === "offline") return res.destroy();
-      return res.end(done && name !== "lost" ? "done" : "unknown");
+      return res.end(
+        done &&
+          !["lost", "stale503", "notLogged", "contradiction"].includes(name)
+          ? "done"
+          : "unknown",
+      );
     }
     if (req.url !== "/") return res.writeHead(404).end();
     opens++;

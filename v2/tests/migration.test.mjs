@@ -1,5 +1,11 @@
 import { test } from "node:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+  mkdtempSync,
+  rmSync,
+  readFileSync,
+  writeFileSync,
+  existsSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
@@ -72,6 +78,9 @@ test("shadow a synthetic v6 WAL database and restore with automation paused", (t
     db.prepare("SELECT effective FROM legacy_plan").get().effective,
     "daily",
   );
+  assert.ok(
+    db.prepare("SELECT value FROM preferences WHERE name='paused_at'").get(),
+  );
   assert.equal(db.prepare("SELECT count(*) n FROM events").get().n, 0);
   assert.equal(
     db.prepare("SELECT count(*) n FROM channel_review WHERE enabled").get().n,
@@ -89,6 +98,7 @@ test("shadow a synthetic v6 WAL database and restore with automation paused", (t
   );
   db.exec("INSERT INTO actions VALUES('synthetic',1,1,1,0)");
   db.close();
+  assert.ok(existsSync(join(dir, "before.sqlite.sha256")));
   const rollback = ctl("rollback", dir);
   assert.equal(rollback.status, 0, rollback.stderr);
   assert.equal(JSON.parse(rollback.stdout).unresolved, 1);
@@ -127,6 +137,16 @@ test("private snapshot restores to a paused copy without replay or inherited per
   assert.equal(call("backup-lab", src, out).status, 1);
   assert.equal(db.prepare("SELECT count(*) n FROM permissions").get().n, 1);
   db.close();
+  const checkFile = join(out, "snapshot.sqlite.sha256");
+  const checksum = readFileSync(checkFile, "utf8");
+  assert.match(checksum, /^[a-f0-9]{64}$/);
+  writeFileSync(checkFile, "0".repeat(64));
+  assert.equal(
+    call("restore-lab", join(out, "snapshot.sqlite"), copy).status,
+    1,
+  );
+  assert.equal(existsSync(copy), false);
+  writeFileSync(checkFile, checksum);
   const restored = call("restore-lab", join(out, "snapshot.sqlite"), copy);
   assert.equal(restored.status, 0, restored.stderr);
   assert.deepEqual(JSON.parse(restored.stdout), {

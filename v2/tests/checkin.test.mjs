@@ -19,6 +19,9 @@ test("evidence and request matrix", { timeout: 90000 }, async (t) => {
     ["rate", "RATE_LIMITED"],
     ["flaky", "CHECKED_IN", 1],
     ["lost", "CONFIRMED_DONE", 1],
+    ["stale503", "SUBMISSION_UNKNOWN", 1],
+    ["notLogged", "SUBMISSION_UNKNOWN", 1],
+    ["contradiction", "SUBMISSION_UNKNOWN", 1],
     ["offline", "SUBMISSION_UNKNOWN", 1],
     ["rejected", "SITE_REJECTED", 1],
     ["empty", "SUBMISSION_UNKNOWN", 1],
@@ -87,4 +90,22 @@ test("visit checks challenge without acquiring a write permit", async (t) => {
       ["visit", code, 0, 0, 0, 1],
     );
   }
+});
+
+test("malformed success evidence is never accepted", () => {
+  const good = {
+    version: "checkin/v2",
+    phase: "reconcile",
+    day: "2026-12-30",
+    clicks: 0,
+    code: "CONFIRMED_DONE",
+    evidence: "daily-status",
+  };
+  for (const bad of [
+    { clicks: 2 },
+    { clicks: -1 },
+    { clicks: null },
+    { day: "not-a-day" },
+  ])
+    assert.equal(validate({ ...good, ...bad }), "CONTRACT_INVALID");
 });

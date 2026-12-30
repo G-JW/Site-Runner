@@ -1,4 +1,6 @@
 window.englishLabels = {
+  放弃本次录制: "Discard recording",
+  录制未生成可用操作: "No usable actions recorded",
   系统自动化向导: "System scheduler guide",
   "仅生成本机命令，不会安装。与桌面共用数据时请先退出程序，占用时返回 3。请勿重复安排同一任务。":
     "Generates local commands only. Quit the desktop app before sharing its data. A locked directory returns 3. Avoid scheduling the same task twice.",

@@ -136,19 +136,25 @@ fn rendered(app: AppHandle, done: i64, english: bool) {
     }
 }
 #[tauri::command]
-async fn record_lab(app: AppHandle, cancel: bool) -> Result<String, String> {
+fn recording_state(app: AppHandle) -> Value {
+    app.state::<Core>().recorder.snapshot()
+}
+#[tauri::command]
+fn record_lab(app: AppHandle, cancel: bool, draft: Option<Value>) -> Result<(), String> {
+    let recorder = &app.state::<Core>().recorder;
     if cancel {
-        app.state::<Core>().recorder.cancel();
-        return Ok(String::new());
+        recorder.cancel();
+        return Ok(());
     }
+    recorder
+        .reserve(draft.ok_or("缺少草稿")?)
+        .map_err(|e| e.to_string())?;
+    let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<Core>()
-            .recorder
-            .run()
-            .map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+        handle.state::<Core>().recorder.run();
+        let _ = handle.emit("recording-changed", ());
+    });
+    Ok(())
 }
 #[tauri::command]
 fn templates(app: AppHandle) -> Result<Value, String> {
@@ -642,6 +648,7 @@ fn main() {
             cleanup,
             day_jobs,
             templates,
+            recording_state,
             record_lab
         ])
         .setup(move |app| {
@@ -830,7 +837,7 @@ fn main() {
                 }
                 *h.state::<Core>().batch.lock().unwrap() = Batch::default();
                 let _ = manual::cancel(&db);
-                h.state::<Core>().recorder.cancel();
+                h.state::<Core>().recorder.shutdown();
                 for task in std::mem::take(&mut *h.state::<Core>().senders.lock().unwrap()) {
                     let _ = task.join();
                 }
@@ -864,7 +871,6 @@ fn main() {
             event: tauri::WindowEvent::Destroyed,
             ..
         } => {
-            _a.state::<Core>().recorder.cancel();
             #[cfg(target_os = "macos")]
             let _ = _a.set_dock_visibility(false);
         }

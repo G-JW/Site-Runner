@@ -124,6 +124,7 @@ impl Batch {
             }
             let code = v["code"].as_str().unwrap_or("");
             let writes = v["writes"].as_i64().unwrap_or(-1);
+            let clicks = v["clicks"].as_i64().unwrap_or(-1);
             let valid = v["version"]
                 == (if l.task.visit.is_some() {
                     "visit"
@@ -133,7 +134,8 @@ impl Batch {
                 && v["day"] == l.business
                 && v["pages"] == 0
                 && writes >= 0
-                && writes <= i64::from(granted)
+                && writes <= clicks
+                && clicks <= i64::from(granted)
                 && match code {
                     "VISITED" => {
                         l.task.visit.is_some()
@@ -152,7 +154,12 @@ impl Batch {
                         !granted && v["phase"] == "inspect" && v["evidence"] == "daily-status"
                     }
                     "CONFIRMED_DONE" => {
-                        v["phase"] == "reconcile" && v["evidence"] == "daily-status"
+                        (if granted {
+                            clicks == 1
+                        } else {
+                            l.prior.is_some()
+                        }) && v["phase"] == "reconcile"
+                            && v["evidence"] == "daily-status"
                     }
                     _ => true,
                 };
@@ -222,17 +229,73 @@ fn node_command(file: &str) -> Result<Command> {
     Ok(cmd)
 }
 #[derive(Default)]
-pub struct Recorder(std::sync::Mutex<Option<std::process::ChildStdin>>);
+struct Capture {
+    stdin: Option<std::process::ChildStdin>,
+    draft: Option<Value>,
+    script: Option<String>,
+    running: bool,
+    closing: bool,
+}
+#[derive(Default)]
+pub struct Recorder {
+    state: std::sync::Mutex<Capture>,
+    finished: std::sync::Condvar,
+}
 impl Recorder {
-    pub fn cancel(&self) {
-        if let Some(stdin) = self.0.lock().unwrap().as_mut() {
+    pub fn reserve(&self, draft: Value) -> Result<()> {
+        let mut s = self.state.lock().unwrap();
+        if s.closing || s.running || s.draft.is_some() {
+            return Err("已有录制，请先恢复或放弃".into());
+        }
+        if !draft.is_object() || draft.to_string().len() > 2_000_000 {
+            return Err("录制草稿无效".into());
+        }
+        s.draft = Some(draft);
+        s.running = true;
+        Ok(())
+    }
+    pub fn snapshot(&self) -> Value {
+        let s = self.state.lock().unwrap();
+        match &s.draft {
+            Some(draft) => json!({"draft":draft,"running":s.running,"script":s.script}),
+            None => Value::Null,
+        }
+    }
+    fn clear(s: &mut Capture) {
+        s.draft = None;
+        s.script = None;
+        if let Some(mut stdin) = s.stdin.take() {
             let _ = stdin.write_all(b"cancel\n");
         }
     }
-    pub fn run(&self) -> Result<String> {
-        let mut slot = self.0.lock().unwrap();
-        if slot.is_some() {
-            return Err("已有录制正在运行".into());
+    pub fn cancel(&self) {
+        Self::clear(&mut self.state.lock().unwrap())
+    }
+    pub fn shutdown(&self) {
+        let mut s = self.state.lock().unwrap();
+        s.closing = true;
+        Self::clear(&mut s);
+        let _wait = self
+            .finished
+            .wait_timeout_while(s, Duration::from_secs(5), |s| s.running)
+            .unwrap();
+    }
+    pub(crate) fn complete(&self, result: Result<String>) {
+        let mut s = self.state.lock().unwrap();
+        s.running = false;
+        s.stdin = None;
+        if s.draft.is_some() {
+            s.script = result.ok();
+        }
+        self.finished.notify_all();
+    }
+    pub fn run(&self) {
+        self.complete(self.capture());
+    }
+    fn capture(&self) -> Result<String> {
+        let mut slot = self.state.lock().unwrap();
+        if !slot.running || slot.draft.is_none() {
+            return Err("录制已取消".into());
         }
         let mut child = node_command("record.mjs")?
             .arg("--ipc")
@@ -240,12 +303,12 @@ impl Recorder {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
-        *slot = child.stdin.take();
+        slot.stdin = child.stdin.take();
         drop(slot);
         // Read the pipe before waiting. Holding ChildStdin separately lets the UI
         // signal cancellation without waiting on the blocking process handle.
         let output = child.wait_with_output();
-        self.0.lock().unwrap().take();
+
         let output = output?;
         if !output.status.success() {
             return Err("录制已取消，或没有可用的页面内操作".into());

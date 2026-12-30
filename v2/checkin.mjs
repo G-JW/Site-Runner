@@ -1,6 +1,22 @@
 import contract from "./contract.json" with { type: "json" };
 export function validate(v) {
-  if (v?.version !== contract.version || !v.phase || !v.day || !v.evidence)
+  if (
+    v?.version !== contract.version ||
+    ![
+      "prepare",
+      "open",
+      "identify",
+      "inspect",
+      "prepareAction",
+      "commit",
+      "verify",
+      "reconcile",
+    ].includes(v.phase) ||
+    typeof v.day !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(v.day) ||
+    !["daily-status", "page-state"].includes(v.evidence) ||
+    ![0, 1].includes(v.clicks)
+  )
     return "CONTRACT_INVALID";
   if (contract.success.includes(v.code)) {
     const required = {
@@ -158,9 +174,16 @@ export async function checkin(
       timeout: timeout(),
       maxRedirects: 0,
     });
+    if (!status.ok()) return result("SUBMISSION_UNKNOWN");
     const state = await status.json();
-    if (state.account === profile && state.day === day && state.logged) {
-      if (state.done === true) return result("CONFIRMED_DONE", "daily-status");
+    if (
+      state.account === profile &&
+      state.day === day &&
+      state.logged === true &&
+      typeof state.rejected === "boolean"
+    ) {
+      if (state.done === true && !state.rejected)
+        return result("CONFIRMED_DONE", "daily-status");
       if (state.done === false && state.rejected === true)
         return result("SITE_REJECTED");
     }

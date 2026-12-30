@@ -1110,12 +1110,16 @@ el("source").oninput = () => {
           "旧版按正常返回判定执行成功。请另行检查登录状态、当日状态和提交后的证据。",
         );
 };
-el("templateForm").onsubmit = async (e) => {
-  e.preventDefault();
-  const form = new FormData(e.target);
+function templateValue() {
+  const form = new FormData(el("templateForm"));
   const item = { id: editingId, script: el("source").value || null };
   for (const key of Object.keys(fields))
     item[key] = { "zh-CN": form.get(key + "zh-CN"), en: form.get(key + "en") };
+  return item;
+}
+el("templateForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const item = templateValue();
   try {
     await invoke("catalog", { op: "template_save", value: item });
     el("templateEditor").close();
@@ -1169,6 +1173,12 @@ el("library").onclick = async () => {
   el("templates").showModal();
   try {
     await reloadTemplates();
+    const state = await invoke("recording_state");
+    if (state?.draft && el("templates").open && !el("templateEditor").open) {
+      openTemplate(state.draft);
+      ownsSession = true;
+      await syncRecording();
+    }
   } catch (e) {
     el("templateNotice").textContent = String(e);
   }
@@ -1259,18 +1269,35 @@ el("confirmTemplates").onclick = () =>
     ),
   });
 
-let recordEpoch = 0;
-let recording = false,
+let recordEpoch = 0,
+  ownsSession = false,
+  recording = false,
   recorded = "";
 function resetRecording() {
   recordEpoch++;
-  if (recording) invoke("record_lab", { cancel: true }).catch(() => {});
+  if (ownsSession) invoke("record_lab", { cancel: true }).catch(() => {});
+  ownsSession = recording = false;
   recorded = "";
+  el("recordLab").textContent = tr("录制 Edge 模拟页");
   el("useRecording").hidden = true;
   el("recordStatus").textContent = tr(
     "仅在模拟页操作，关闭录制浏览器结束。请勿输入个人信息。",
   );
 }
+async function syncRecording() {
+  if (!ownsSession) return;
+  const epoch = ++recordEpoch;
+  const state = await invoke("recording_state");
+  if (epoch !== recordEpoch || !el("templateEditor").open || !state) return;
+  recording = state.running;
+  recorded = state.script || "";
+  el("recordLab").textContent = recording ? tr("取消录制") : tr("放弃本次录制");
+  el("useRecording").hidden = !recorded;
+  el("recordStatus").textContent = recording
+    ? tr("正在录制模拟页。关闭 Edge 录制窗口后可预览，原脚本将保留。")
+    : recorded || tr("录制未生成可用操作");
+}
+listen("recording-changed", () => syncRecording().catch(() => {}));
 let codeEditor, editorAssets;
 function disposeEditor() {
   codeEditor?.dispose();
@@ -1326,30 +1353,24 @@ el("formatCode").onclick = async () => {
   }
 };
 el("recordLab").onclick = async () => {
-  if (recording) {
+  if (ownsSession) {
     resetRecording();
     return;
   }
-  recording = true;
   const epoch = ++recordEpoch;
-  el("recordLab").textContent = tr("取消录制");
-  el("useRecording").hidden = true;
-  el("recordStatus").textContent = tr(
-    "正在录制模拟页。关闭 Edge 录制窗口后可预览，原脚本将保留。",
-  );
+  el("recordLab").disabled = true;
   try {
-    const script = await invoke("record_lab", { cancel: false });
-    if (epoch === recordEpoch && el("templateEditor").open) {
-      recorded = script;
-      el("recordStatus").textContent = script;
-      el("useRecording").hidden = false;
+    await invoke("record_lab", { cancel: false, draft: templateValue() });
+    if (epoch !== recordEpoch) {
+      await invoke("record_lab", { cancel: true });
+      return;
     }
-  } catch (error) {
-    if (epoch === recordEpoch && el("templateEditor").open)
-      el("recordStatus").textContent = String(error);
+    ownsSession = true;
+    await syncRecording();
+  } catch (err) {
+    el("recordStatus").textContent = String(err);
   } finally {
-    recording = false;
-    el("recordLab").textContent = tr("录制 Edge 模拟页");
+    el("recordLab").disabled = false;
   }
 };
 el("useRecording").onclick = () => {

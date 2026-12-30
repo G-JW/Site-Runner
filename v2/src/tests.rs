@@ -1084,3 +1084,24 @@ fn service_log_rotates_three_archives_and_refuses_links() {
     }
     fs::remove_dir(dir).unwrap();
 }
+
+#[test]
+fn recording_survives_view_loss_until_discard_or_quit() {
+    let recorder = crate::runner::Recorder::default();
+    let draft = serde_json::json!({"script":"original"});
+    recorder.reserve(draft.clone()).unwrap();
+    assert!(recorder.reserve(draft.clone()).is_err());
+    assert_eq!(recorder.snapshot()["running"], true);
+    recorder.complete(Ok("replacement".into()));
+    let state = recorder.snapshot();
+    assert_eq!(state["draft"], draft);
+    assert_eq!(state["script"], "replacement");
+    recorder.cancel();
+    assert!(recorder.snapshot().is_null());
+    recorder.reserve(draft.clone()).unwrap();
+    recorder.cancel();
+    recorder.complete(Ok("stale".into()));
+    assert!(recorder.snapshot().is_null());
+    recorder.shutdown();
+    assert!(recorder.reserve(draft).is_err());
+}

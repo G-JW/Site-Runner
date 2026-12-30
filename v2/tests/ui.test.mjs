@@ -104,45 +104,64 @@ test("calendar navigation, drafts and responsive layout in Edge", async (t) => {
     window.__TAURI__ = {
       core: {
         invoke: async (op, args) =>
-          op === "automation_paths"
-            ? {
-                platform: "macos",
-                executable: "/app/runnerctl",
-                userData: "/app/data",
-              }
-            : op === "preview_schedule" || op === "preview_agent"
-              ? { source: "daily", zone: "UTC", times: ["2026-12-30 09:00"] }
-              : op === "try_draft"
-                ? { code: "CHECKED_IN", writes: 1, evidence: "daily-status" }
-                : op === "catalog"
-                  ? (window.lastEdit = args)
-                  : op === "templates"
-                    ? templates
-                    : op === "status"
-                      ? data
-                      : op === "day_jobs"
-                        ? data.jobs
-                        : op === "records"
-                          ? [
-                              {
-                                time: 100,
-                                name: "历史任务",
-                                stage: "inspect",
-                                trace: [
-                                  ["open", 0],
-                                  ["inspect", 217],
-                                ],
-                                evidence: "daily-status",
-                                opens: 1,
-                                clicks: 0,
-                                code: "ALREADY_DONE",
-                                generation: 1,
-                                writes: 0,
-                              },
-                            ]
-                          : false,
+          op === "recording_state"
+            ? window.recording
+            : op === "record_lab"
+              ? (window.recording = args.cancel
+                  ? null
+                  : { running: true, draft: args.draft })
+              : op === "automation_paths"
+                ? {
+                    platform: "macos",
+                    executable: "/app/runnerctl",
+                    userData: "/app/data",
+                  }
+                : op === "preview_schedule" || op === "preview_agent"
+                  ? {
+                      source: "daily",
+                      zone: "UTC",
+                      times: ["2026-12-30 09:00"],
+                    }
+                  : op === "try_draft"
+                    ? {
+                        code: "CHECKED_IN",
+                        writes: 1,
+                        evidence: "daily-status",
+                      }
+                    : op === "catalog"
+                      ? (window.lastEdit = args)
+                      : op === "templates"
+                        ? templates
+                        : op === "status"
+                          ? data
+                          : op === "day_jobs"
+                            ? data.jobs
+                            : op === "records"
+                              ? [
+                                  {
+                                    time: 100,
+                                    name: "历史任务",
+                                    stage: "inspect",
+                                    trace: [
+                                      ["open", 0],
+                                      ["inspect", 217],
+                                    ],
+                                    evidence: "daily-status",
+                                    opens: 1,
+                                    clicks: 0,
+                                    code: "ALREADY_DONE",
+                                    generation: 1,
+                                    writes: 0,
+                                  },
+                                ]
+                              : false,
       },
-      event: { listen: async (_, callback) => (window.update = callback) },
+      event: {
+        listen: async (name, callback) => {
+          if (name === "changed") window.update = callback;
+          else window.onRecorded = callback;
+        },
+      },
     };
   }, defaultScriptTemplates);
   await page.goto("https://fixture.invalid/index.html");
@@ -216,6 +235,22 @@ test("calendar navigation, drafts and responsive layout in Edge", async (t) => {
   await expect(page.locator("#source")).toHaveValue(/return false;/);
   await page.locator("#codeMode").click();
   await expect(page.locator("#source")).toBeVisible();
+  await page.locator("#discardTemplate").click();
+  await page.locator("#closeTemplates").click();
+  await page.evaluate(() => {
+    window.recording = { draft: { script: "original" }, running: true };
+  });
+  await page.locator("#library").click();
+  await expect(page.locator("#source")).toHaveValue("original");
+  await expect(page.locator("#recordLab")).toHaveText("取消录制");
+  await page.evaluate(() => {
+    window.recording.running = false;
+    window.recording.script = "replacement";
+    return window.onRecorded();
+  });
+  await expect(page.locator("#source")).toHaveValue("original");
+  await page.locator("#useRecording").click();
+  await expect(page.locator("#source")).toHaveValue("replacement");
   await page.locator("#discardTemplate").click();
   await page.locator("#closeTemplates").click();
   await page.getByLabel("选择 示例").check();
