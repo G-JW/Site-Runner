@@ -79,18 +79,9 @@ pub fn expand(db: &Connection, now: i64) -> Result<()> {
                 }
                 at = next;
                 let wall = next.naive_utc();
-                let mut mapped = tz.from_local_datetime(&wall).earliest();
-                if mapped.is_none() {
-                    for offset in 1..=180 {
-                        mapped = tz
-                            .from_local_datetime(&(wall + Duration::minutes(offset)))
-                            .earliest();
-                        if mapped.is_some() {
-                            break;
-                        }
-                    }
-                }
-                let Some(time) = mapped else { continue };
+                let Some(time) = map_wall(tz, wall) else {
+                    continue;
+                };
                 let due = time.timestamp();
                 if due <= cursor || due > until {
                     continue;
@@ -155,4 +146,42 @@ pub fn set_paused(db: &mut Connection, ts: i64, value: bool) -> Result<()> {
     }
     tx.commit()?;
     Ok(())
+}
+
+fn map_wall(tz: Tz, wall: chrono::NaiveDateTime) -> Option<DateTime<Tz>> {
+    (0..=180).find_map(|offset| {
+        tz.from_local_datetime(&(wall + Duration::minutes(offset)))
+            .earliest()
+    })
+}
+
+pub fn upcoming(t: &Task, now: i64) -> Result<Vec<String>> {
+    let tz: Tz = t.zone.parse()?;
+    let cron: Cron = t.cron.parse()?;
+    let mut at = DateTime::from_timestamp(now, 0)
+        .ok_or("时间超出范围")?
+        .with_timezone(&tz)
+        .naive_local()
+        .and_utc();
+    let mut times = Vec::new();
+    // A repeated local hour can contain up to sixty past minute triggers.
+    for _ in 0..256 {
+        let Ok(next) = cron.find_next_occurrence(&at, false) else {
+            break;
+        };
+        if next <= at {
+            break;
+        }
+        at = next;
+        let wall = next.naive_utc();
+        if let Some(time) = map_wall(tz, wall) {
+            if time.timestamp() > now && (t.catch_up || time.naive_local() == wall) {
+                times.push(time.format("%Y-%m-%d %H:%M").to_string());
+                if times.len() == 3 {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(times)
 }

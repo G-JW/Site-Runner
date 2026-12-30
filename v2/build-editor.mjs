@@ -25,3 +25,12 @@ buildSync({
   define: { AUTOMATION_TYPES: JSON.stringify(declarations[1]) },
   legalComments: "eof",
 });
+buildSync({
+  entryPoints: ["src/shared/automation-flow.ts"],
+  outfile: "v2/ui/generated/flow.js",
+  globalName: "legacyFlow",
+  platform: "browser",
+  format: "iife",
+  bundle: true,
+  minify: true,
+});

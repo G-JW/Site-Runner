@@ -46,3 +46,6 @@ CREATE TABLE IF NOT EXISTS attempt_details(
  FOREIGN KEY(job,generation) REFERENCES attempts(job,generation) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS browser_sources(site TEXT PRIMARY KEY REFERENCES catalog(id) ON DELETE CASCADE,browser TEXT NOT NULL CHECK(browser IN ('msedge','chrome','chromium')));
 CREATE TABLE IF NOT EXISTS visit_options(site TEXT PRIMARY KEY REFERENCES catalog(id) ON DELETE CASCADE,stay INTEGER NOT NULL CHECK(stay BETWEEN 0 AND 60000),challenges INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS attempt_trace(
+ job INTEGER,generation INTEGER,entries TEXT NOT NULL,PRIMARY KEY(job,generation),
+ FOREIGN KEY(job,generation) REFERENCES attempts(job,generation) ON DELETE CASCADE);

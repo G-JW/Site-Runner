@@ -19,6 +19,7 @@ test("calendar navigation, drafts and responsive layout in Edge", async (t) => {
         "style.css",
         "index.html",
         "generated/editor.js",
+        "generated/flow.js",
         "generated/editor.css",
         "generated/worker.js",
         "generated/syntax.js",
@@ -73,7 +74,16 @@ test("calendar navigation, drafts and responsive layout in Edge", async (t) => {
       ],
       attempts: [],
       daily: { hour: 9, minute: 0, enabled: true },
-      drafts: [],
+      drafts: [
+        {
+          row: 1,
+          name: "demo",
+          revision: 1,
+          target: "ready",
+          cron: "0 9 * * *",
+          stage: "disabled",
+        },
+      ],
       sites: [
         {
           name: "示例",
@@ -93,27 +103,37 @@ test("calendar navigation, drafts and responsive layout in Edge", async (t) => {
     window.__TAURI__ = {
       core: {
         invoke: async (op, args) =>
-          op === "try_draft"
-            ? { code: "CHECKED_IN", writes: 1, evidence: "daily-status" }
-            : op === "catalog"
-              ? (window.lastEdit = args)
-              : op === "templates"
-                ? templates
-                : op === "status"
-                  ? data
-                  : op === "day_jobs"
-                    ? data.jobs
-                    : op === "records"
-                      ? [
-                          {
-                            time: 100,
-                            name: "历史任务",
-                            code: "ALREADY_DONE",
-                            generation: 1,
-                            writes: 0,
-                          },
-                        ]
-                      : false,
+          op === "preview_schedule" || op === "preview_agent"
+            ? { source: "daily", zone: "UTC", times: ["2026-12-30 09:00"] }
+            : op === "try_draft"
+              ? { code: "CHECKED_IN", writes: 1, evidence: "daily-status" }
+              : op === "catalog"
+                ? (window.lastEdit = args)
+                : op === "templates"
+                  ? templates
+                  : op === "status"
+                    ? data
+                    : op === "day_jobs"
+                      ? data.jobs
+                      : op === "records"
+                        ? [
+                            {
+                              time: 100,
+                              name: "历史任务",
+                              stage: "inspect",
+                              trace: [
+                                ["open", 0],
+                                ["inspect", 217],
+                              ],
+                              evidence: "daily-status",
+                              opens: 1,
+                              clicks: 0,
+                              code: "ALREADY_DONE",
+                              generation: 1,
+                              writes: 0,
+                            },
+                          ]
+                        : false,
       },
       event: { listen: async (_, callback) => (window.update = callback) },
     };
@@ -126,6 +146,8 @@ test("calendar navigation, drafts and responsive layout in Edge", async (t) => {
   await page.getByText("查看尝试历史").click();
   await expect(page.locator("#filterDay")).toHaveValue("2026-12-29");
   await expect(page.locator("#attempts")).toContainText("历史任务");
+  await page.getByText("执行过程").click();
+  await expect(page.getByText("+217 ms · 状态判断")).toBeVisible();
   await expect(page.locator("#messages")).toContainText("模拟接收");
   await page.locator("[data-view=home]").click();
   await page.locator('[data-date="2026-12-13"]').click();
@@ -140,6 +162,8 @@ test("calendar navigation, drafts and responsive layout in Edge", async (t) => {
     ).toBeTruthy();
   }
   await page.locator("[data-view=plans]").click();
+  await page.locator("#drafts").getByText("预览未来三次计划").click();
+  await expect(page.locator("#drafts")).toContainText("UTC · 2026-12-30 09:00");
   await page.locator("#library").click();
   await expect(page.locator("#templateList .line")).toHaveCount(6);
   await page.getByLabel("导出 只打开网页").check();
@@ -159,6 +183,23 @@ test("calendar navigation, drafts and responsive layout in Edge", async (t) => {
   await expect(page.locator("#source")).toHaveValue(
     defaultScriptTemplates[1].script,
   );
+  await page.locator("#flowMode").click({ timeout: 2000 });
+  await expect(page.locator("#applyFlow")).toBeDisabled();
+  await page.locator("#cancelFlow").click();
+  await expect(page.locator("#source")).toHaveValue(
+    defaultScriptTemplates[1].script,
+  );
+  await page.locator("#source").fill("");
+  await page.locator("#flowMode").click();
+  await page.locator("#addStep").click();
+  await page.locator("#steps input").first().fill("查看状态");
+  await page.locator("#applyFlow").click();
+  expect(await page.locator("#source").inputValue()).toContain(
+    'name: "查看状态"',
+  );
+  await page.locator("#flowMode").click();
+  await expect(page.locator("#steps input").first()).toHaveValue("查看状态");
+  await page.locator("#cancelFlow").click();
   await page
     .locator("#source")
     .fill("export default async function run(){return false}");
@@ -197,6 +238,13 @@ test("calendar navigation, drafts and responsive layout in Edge", async (t) => {
   await page.locator("#taskType").selectOption("checkin");
   await expect(page.locator("#stayMs")).toBeDisabled();
   await page.locator("[name=profile]").fill("A");
+  await page.locator("#siteForm [name=enabled]").check();
+  await page.locator("#previewSchedule").click();
+  await expect(page.locator("#scheduleResult")).toContainText(
+    "全局每日 · UTC · 2026-12-30 09:00",
+  );
+  await page.locator("#siteForm [name=enabled]").uncheck();
+  await expect(page.locator("#scheduleResult")).toBeEmpty();
   await page.locator("#siteForm summary").click();
   await page.locator("#tryDraft").click();
   await expect(page.locator("#trialResult")).toContainText("签到成功");

@@ -278,6 +278,9 @@ fn new_revision_invalidates_approval() {
             db.execute("UPDATE drafts SET stage='tested'", []).unwrap();
         }
     }
+    assert!(agent::preview(&db, 1, 0).is_err());
+    let preview = agent::preview(&db, 2, 0).unwrap();
+    assert!(preview["times"][0].as_str().unwrap().ends_with("09:00"));
     assert!(agent::review(&mut db, 1, "activate").is_err());
     assert!(agent::review(&mut db, 2, "activate").is_err());
     assert_eq!(count(&db, "versions"), 0);
@@ -983,4 +986,49 @@ fn visit_cannot_claim_a_checkin() {
     assert_eq!(count(&db, "actions"), 0);
     input["visit"]["stayMs"] = 60001.into();
     assert!(crate::catalog::prepare_trial(&db, &input, 13).is_err());
+}
+
+#[test]
+fn preview_uses_effective_policy_without_creating_jobs() {
+    let db = setup();
+    let mut site = serde_json::json!({"name":"preview","profile":"A","group":"g","adapter":"ready","enabled":true,"cron":"* * * * *"});
+    let preview = |v: &serde_json::Value| crate::catalog::preview(&db, v, 1798566001).unwrap();
+    assert_eq!(preview(&site)["times"].as_array().unwrap().len(), 3);
+    site["cron"] = "inherit".into();
+    assert_eq!(preview(&site)["times"], serde_json::json!([]));
+    db.execute(
+        "INSERT INTO group_schedule(folder,cron) VALUES('g','0 9 * * *')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(preview(&site)["source"], "folder");
+    db.execute(
+        "INSERT INTO preferences(name,value) VALUES('daily',?)",
+        [r#"{"enabled":true,"hour":8,"minute":5}"#],
+    )
+    .unwrap();
+    let daily = preview(&site);
+    assert_eq!(daily["source"], "daily");
+    assert!(daily["times"][0].as_str().unwrap().contains("08:05"));
+    site["enabled"] = false.into();
+    assert_eq!(preview(&site)["times"], serde_json::json!([]));
+    assert_eq!(count(&db, "jobs") + count(&db, "versions"), 0);
+}
+#[test]
+fn trace_accepts_only_known_stages_and_cleans_up() {
+    use crate::history::*;
+    let mut db = setup();
+    let id = add(&mut db, "one", "A", 10);
+    let lease = claim(&mut db, id, 10).unwrap().unwrap();
+    let report = serde_json::json!({"phase":"inspect","evidence":"daily-status","trace":[["prepare",0],["open",1],["private-data",2],["inspect",20]]});
+    capture(&db, id, lease.generation, &report).unwrap();
+    finish(&mut db, &lease, 12, "ALREADY_DONE").unwrap();
+    let rows = page(&db, DAY, "one", "success", 0).unwrap();
+    assert_eq!(
+        rows[0]["trace"],
+        serde_json::json!([["prepare", 0], ["open", 1], ["inspect", 20]])
+    );
+    let p = preview(&db, 9000000, 90).unwrap();
+    clean(&db, &p, 9000000).unwrap();
+    assert_eq!(count(&db, "attempt_trace"), 0);
 }

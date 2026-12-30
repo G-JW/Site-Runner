@@ -214,6 +214,24 @@ async fn cleanup(app: AppHandle, days: Option<i64>) -> Result<usize, String> {
     }
 }
 #[tauri::command]
+async fn preview_agent(app: AppHandle, row: i64) -> Result<Value, String> {
+    let db = Connection::open_with_flags(
+        &app.state::<Core>().path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|e| e.to_string())?;
+    site_runner_lab::agent::preview(&db, row, now()).map_err(|e| e.to_string())
+}
+#[tauri::command]
+async fn preview_schedule(app: AppHandle, value: Value) -> Result<Value, String> {
+    let db = Connection::open_with_flags(
+        &app.state::<Core>().path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|e| e.to_string())?;
+    site_runner_lab::catalog::preview(&db, &value, now()).map_err(|e| e.to_string())
+}
+#[tauri::command]
 async fn try_draft(app: AppHandle, value: Value) -> Result<Value, String> {
     let (reply, rx) = mpsc::channel();
     app.state::<Core>()
@@ -564,6 +582,8 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![
             browsers,
+            preview_agent,
+            preview_schedule,
             try_draft,
             check_update,
             action,

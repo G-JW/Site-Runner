@@ -269,10 +269,12 @@
       /></label>
       <label><input type="checkbox" name="enabled" />启用任务</label>
       <small>全局每日计划会接管所有启用的任务。</small>
+      <button type="button" id="previewSchedule">预览未来三次计划</button>
+      <p id="scheduleResult" role="status"></p>
       <details>
         <summary>试运行当前草稿</summary>
         <p>
-          只访问本机模拟页，先检查身份和当日状态，再按需点击一次并核验。试运行不保存任务，也不计入日报。相同档案共享当天防重记录。
+          仅打开本机模拟页。只访问任务不点击，签到任务先核对身份和当日状态。试运行不保存任务，也不计入日报。相同档案共享当天防重记录。
         </p>
         <button type="button" id="tryDraft">确认模拟试运行</button>
         <p id="trialResult" role="status"></p>
@@ -321,7 +323,8 @@
       <h2>编辑模板</h2>
       <div id="translations"></div>
       <div class="row">
-        <button type="button" id="codeMode">打开代码编辑器</button
+        <button type="button" id="flowMode">可视化步骤</button
+        ><button type="button" id="codeMode">打开代码编辑器</button
         ><button type="button" id="formatCode" hidden>格式化 TypeScript</button>
       </div>
       <div id="codeBox" hidden></div>
@@ -343,6 +346,24 @@
       ><button type="button" id="discardTemplate">放弃</button>
     </form>
   </dialog>
+  <dialog id="flowDialog">
+    <h2>可视化步骤</h2>
+    <small>只生成旧版模板代码。请勿填写密码、令牌或个人信息。</small>
+    <div id="steps"></div>
+    <button id="addStep">添加步骤</button>
+    <label>成功说明<input id="flowMessage" maxlength="1000" /></label>
+    <details>
+      <summary>预览脚本</summary>
+      <pre id="flowPreview"></pre>
+    </details>
+    <label id="flowWarning"
+      ><input id="replaceFlow" type="checkbox" />我同意替换当前手写代码</label
+    >
+    <p id="flowError" role="alert"></p>
+    <button id="applyFlow" class="primary">应用到模板</button
+    ><button id="cancelFlow">取消</button>
+  </dialog>
+  <script src="generated/flow.js"></script>
   <script src="english.js"></script>
   <script src="app.js"></script>
 </html>

@@ -67,6 +67,24 @@ fn valid(cron: &str) -> bool {
     cron.len() <= 64 && cron.split_whitespace().count() == 5 && cron.parse::<croner::Cron>().is_ok()
 }
 pub fn refresh(db: &Connection, s: &Site, ts: i64, daily: &Value) -> Result<()> {
+    let (t, enabled) = effective(db, s, daily)?;
+    planner::revise(db, &t, ts, enabled)
+}
+pub fn preview(db: &Connection, value: &Value, now: i64) -> Result<Value> {
+    let s: Site = serde_json::from_value(value.clone())?;
+    validate_site(&s)?;
+    let tx = db.unchecked_transaction()?;
+    let (t, enabled) = effective(&tx, &s, &dashboard::daily(&tx)?)?;
+    let paused = planner::paused(&tx)?;
+    tx.commit()?;
+    let times = if enabled {
+        planner::upcoming(&t, now)?
+    } else {
+        Vec::new()
+    };
+    Ok(serde_json::json!({"times":times,"source":t.source,"zone":t.zone,"paused":paused}))
+}
+fn effective(db: &Connection, s: &Site, daily: &Value) -> Result<(Task, bool)> {
     let mut t = s.task();
     let (enabled, expression, source) = if daily["enabled"] == true {
         (
@@ -89,7 +107,7 @@ pub fn refresh(db: &Connection, s: &Site, ts: i64, daily: &Value) -> Result<()> 
     }
     t.source = source.into();
     t.catch_up = source == "daily" && daily["catchUp"] != false;
-    planner::revise(db, &t, ts, enabled)
+    Ok((t, enabled))
 }
 fn validate_site(s: &Site) -> Result<()> {
     if s.visit.as_ref().is_some_and(|v| v.stay_ms > 60000)

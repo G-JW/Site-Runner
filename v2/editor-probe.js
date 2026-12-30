@@ -5,6 +5,13 @@
   try {
     await el("library").onclick();
     el("addTemplate").click();
+    el("flowMode").click();
+    el("addStep").click();
+    const target = el("steps").querySelector("input");
+    target.value = "Example";
+    target.dispatchEvent(new Event("input", { bubbles: true }));
+    el("applyFlow").click();
+    if (!el("source").value.includes("site-runner-flow:v1")) throw Error();
     el("source").value = "export default async function run(){return false}";
     await el("codeMode").onclick();
     if (!el("codeBox").querySelector(".monaco-editor")) throw Error();

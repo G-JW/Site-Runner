@@ -92,6 +92,7 @@ export async function scenario(
     if (visit) {
       const outcome = (code) => ({
         version: "visit",
+        trace: [["open", 0]],
         day,
         phase: "open",
         code,

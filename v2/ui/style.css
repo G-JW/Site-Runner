@@ -418,3 +418,22 @@ textarea {
   padding: 0;
   border: 0;
 }
+#flowDialog {
+  width: min(620px, 94%);
+}
+#steps fieldset {
+  min-width: 0;
+  border: 1px solid #8885;
+  border-radius: 10px;
+  margin: 12px 0;
+  padding: 12px;
+}
+#steps input,
+#flowMessage {
+  min-width: 0;
+  width: 68%;
+}
+#flowPreview {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

@@ -3,13 +3,13 @@ use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 
 pub fn page(db: &Connection, day: &str, task: &str, status: &str, index: u32) -> Result<Value> {
-    let mut stmt=db.prepare("SELECT j.id,j.task,a.started,a.phase,a.code,a.writes,a.generation,json_extract(j.spec,'$.source'),d.stage,d.evidence,d.opens,d.clicks,d.png IS NOT NULL
+    let mut stmt=db.prepare("SELECT j.id,j.task,a.started,a.phase,a.code,a.writes,a.generation,json_extract(j.spec,'$.source'),d.stage,d.evidence,d.opens,d.clicks,d.png IS NOT NULL,coalesce((SELECT entries FROM attempt_trace WHERE job=a.job AND generation=a.generation),'[]')
  FROM attempts a JOIN jobs j ON j.id=a.job LEFT JOIN attempt_details d ON d.job=a.job AND d.generation=a.generation
  WHERE (?1='' OR j.day=?1) AND (?2='' OR j.task=?2)
  AND (?3='' OR ?3=CASE WHEN a.code IN ('CHECKED_IN','ALREADY_DONE','CONFIRMED_DONE','VISITED') THEN 'success'
  WHEN a.code='SUBMISSION_UNKNOWN' THEN 'unknown' WHEN a.ended IS NULL THEN 'running' ELSE 'failed' END)
  ORDER BY a.started DESC,a.job DESC,a.generation DESC LIMIT 50 OFFSET ?4")?;
-    let rows=stmt.query_map(params![day,task,status,i64::from(index)*50],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"time":r.get::<_,i64>(2)?,"phase":r.get::<_,String>(3)?,"code":r.get::<_,Option<String>>(4)?,"writes":r.get::<_,Option<i64>>(5)?,"generation":r.get::<_,i64>(6)?,"source":r.get::<_,String>(7)?,"stage":r.get::<_,Option<String>>(8)?,"evidence":r.get::<_,Option<String>>(9)?,"opens":r.get::<_,Option<i64>>(10)?,"clicks":r.get::<_,Option<i64>>(11)?,"image":r.get::<_,bool>(12)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let rows=stmt.query_map(params![day,task,status,i64::from(index)*50],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"time":r.get::<_,i64>(2)?,"phase":r.get::<_,String>(3)?,"code":r.get::<_,Option<String>>(4)?,"writes":r.get::<_,Option<i64>>(5)?,"generation":r.get::<_,i64>(6)?,"source":r.get::<_,String>(7)?,"stage":r.get::<_,Option<String>>(8)?,"evidence":r.get::<_,Option<String>>(9)?,"opens":r.get::<_,Option<i64>>(10)?,"clicks":r.get::<_,Option<i64>>(11)?,"image":r.get::<_,bool>(12)?,"trace":serde_json::from_str::<Value>(&r.get::<_,String>(13)?).unwrap_or_default()})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(Value::Array(rows))
 }
 #[derive(PartialEq)]
@@ -52,18 +52,20 @@ pub fn clean(db: &Connection, p: &Preview, now: i64) -> Result<usize> {
 pub fn capture(db: &Connection, id: i64, generation: i64, v: &Value) -> Result<()> {
     let stage = v["phase"].as_str().unwrap_or("");
     let evidence = v["evidence"].as_str().unwrap_or("");
-    if !matches!(
-        stage,
-        "prepare"
-            | "open"
-            | "identify"
-            | "inspect"
-            | "commit"
-            | "verify"
-            | "reconcile"
-            | "prepareAction"
-    ) || !matches!(evidence, "page-state" | "daily-status")
-    {
+    let known = |stage: &str| {
+        matches!(
+            stage,
+            "prepare"
+                | "open"
+                | "identify"
+                | "inspect"
+                | "commit"
+                | "verify"
+                | "reconcile"
+                | "prepareAction"
+        )
+    };
+    if !known(stage) || !matches!(evidence, "page-state" | "daily-status") {
         return Err("未知诊断字段".into());
     }
     let image = v["png"].as_str().filter(|p| {
@@ -84,6 +86,24 @@ pub fn capture(db: &Connection, id: i64, generation: i64, v: &Value) -> Result<(
             image
         ],
     )?;
+    if let Some(entries) = v["trace"].as_array() {
+        let mut trace = Vec::new();
+        let mut last = 0;
+        for e in entries.iter().rev().take(1000).rev() {
+            if let (Some(label), Some(ms)) = (e[0].as_str(), e[1].as_u64()) {
+                if known(label) && (last..=120000).contains(&ms) {
+                    trace.push((label, ms));
+                    last = ms;
+                }
+            }
+        }
+        if !trace.is_empty() {
+            db.execute(
+                "INSERT INTO attempt_trace VALUES(?,?,?)",
+                params![id, generation, serde_json::to_string(&trace)?],
+            )?;
+        }
+    }
     Ok(())
 }
 

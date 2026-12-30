@@ -31,8 +31,16 @@ export async function checkin(
   let phase = "prepare",
     clicks = 0,
     intent = false;
+  const started = performance.now(),
+    trace = [["prepare", 0]];
+  function enter(next) {
+    if (next !== phase)
+      trace.push([next, Math.round(performance.now() - started)]);
+    phase = next;
+  }
   const result = (code, evidence = "page-state") => ({
     version: contract.version,
+    trace,
     phase,
     day,
     code,
@@ -70,7 +78,7 @@ export async function checkin(
               : null;
   const valid = (s) => !identify(s) && s.status === "done";
   try {
-    phase = "open";
+    enter("open");
     for (let i = 0; i < 3; i++) {
       let observed;
       const record = (r) => {
@@ -94,7 +102,7 @@ export async function checkin(
       );
     }
     if (!trusted()) return result("UNEXPECTED_ORIGIN");
-    phase = "identify";
+    enter("identify");
     await page.locator("main[data-ready=yes]").waitFor({ timeout: timeout() });
     const target = page
       .locator("main")
@@ -104,18 +112,18 @@ export async function checkin(
       if (!trusted()) return result("UNEXPECTED_ORIGIN");
       const failure = identify(s);
       if (failure) return result(failure);
-      phase = step;
+      enter(step);
       const n = await target.count();
       if (valid(s)) {
         if (n) return result("STATE_CONFLICT");
-        phase = readOnly ? "reconcile" : "inspect";
+        enter(readOnly ? "reconcile" : "inspect");
         return result(
           readOnly ? "CONFIRMED_DONE" : "ALREADY_DONE",
           "daily-status",
         );
       }
       if (readOnly) {
-        phase = "reconcile";
+        enter("reconcile");
         return result("SUBMISSION_UNKNOWN");
       }
       if (s.status !== "available") return result("STATE_UNKNOWN");
@@ -124,7 +132,7 @@ export async function checkin(
         await target.click({ trial: true, timeout: timeout() });
     }
     if (until - Date.now() < 10000) return result("TIMEOUT");
-    phase = "commit";
+    enter("commit");
     if (!(await permit())) return result("CANCELLED");
     intent = true;
     const final = await observe();
@@ -138,14 +146,14 @@ export async function checkin(
     arm();
     clicks++;
     await target.click({ timeout: timeout() });
-    phase = "verify";
+    enter("verify");
     await page
       .locator("main[data-response]")
       .waitFor({ timeout: timeout() })
       .catch(() => {});
     if (trusted() && valid(await observe()))
       return result("CHECKED_IN", "daily-status");
-    phase = "reconcile";
+    enter("reconcile");
     const status = await page.request.get(new URL("state", url).href, {
       timeout: timeout(),
       maxRedirects: 0,

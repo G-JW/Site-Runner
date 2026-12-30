@@ -371,6 +371,12 @@ async function loadPage() {
           verify: tr("核验"),
           reconcile: tr("只读核对"),
         };
+        if (a.trace?.length) {
+          const details = make(item, "details", "");
+          make(details, "summary", tr("执行过程"));
+          for (const [stage, ms] of a.trace)
+            make(details, "p", "+" + ms + " ms · " + stages[stage]);
+        }
         make(
           item,
           "p",
@@ -598,6 +604,21 @@ async function refresh() {
                 ? tr("未通过，重新试运行")
                 : tr("确认模拟试运行"),
             ];
+    const result = make(item, "small", "");
+    button(item, tr("预览未来三次计划"), async () => {
+      try {
+        const r = await invoke("preview_agent", { row: d.row });
+        result.textContent = [
+          r.paused && tr("自动计划已暂停"),
+          r.zone,
+          ...(r.times.length ? r.times : [tr("无自动触发时间")]),
+        ]
+          .filter(Boolean)
+          .join(" · ");
+      } catch (err) {
+        result.textContent = String(err);
+      }
+    });
     button(item, text, () => action(op, { id: d.row }));
   }
   const d = data.daily,
@@ -717,7 +738,13 @@ function siteValue() {
   if (el("policy").value !== "custom") value.cron = el("policy").value;
   return value;
 }
+let previewGeneration = 0;
+function clearSchedule() {
+  previewGeneration++;
+  el("scheduleResult").textContent = "";
+}
 function edit(s) {
+  clearSchedule();
   el("taskType").value = s.visit ? "visit" : "checkin";
   el("stayMs").value = s.visit?.stayMs ?? 5000;
   el("detectChallenges").checked = s.visit?.detectChallenges ?? true;
@@ -741,8 +768,38 @@ function edit(s) {
 el("policy").onchange = () =>
   (el("custom").hidden = el("policy").value !== "custom");
 form.oninput = () => {
+  clearSchedule();
   prefs.draft = JSON.stringify(siteValue());
   el("trialResult").textContent = "";
+};
+el("previewSchedule").onclick = async () => {
+  if (!form.reportValidity()) return;
+  const value = siteValue(),
+    generation = ++previewGeneration,
+    label = el("scheduleResult");
+  if (el("policy").value === "custom" && !value.cron.trim()) {
+    label.textContent = tr("请填写 Cron");
+    return;
+  }
+  try {
+    const r = await invoke("preview_schedule", { value });
+    if (generation !== previewGeneration) return;
+    const source = {
+      daily: tr("全局每日"),
+      folder: tr("分组计划"),
+      custom: value.cron ? tr("自定义 Cron") : tr("仅手动"),
+    }[r.source];
+    label.textContent = [
+      r.paused && tr("自动计划已暂停"),
+      value.enabled ? source : tr("已停用"),
+      r.zone,
+      ...(r.times.length ? r.times : [tr("无自动触发时间")]),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  } catch (err) {
+    if (generation === previewGeneration) label.textContent = String(err);
+  }
 };
 el("tryDraft").onclick = async () => {
   if (!form.reportValidity()) return;
@@ -1350,4 +1407,125 @@ el("installBrowser").onclick = () => {
   if (confirmInstall) return inspectBrowsers(true);
   el("installBrowser").textContent = tr("确认下载到验证版专用缓存");
   confirmInstall = true;
+};
+
+let visual, originalSource;
+function previewFlow() {
+  const { compileFlow, validateFlow } = window.legacyFlow;
+  el("flowError").textContent = "";
+  try {
+    validateFlow(visual);
+    el("flowPreview").textContent = compileFlow(visual) || "";
+    el("applyFlow").disabled =
+      !el("flowWarning").hidden && !el("replaceFlow").checked;
+  } catch {
+    el("flowPreview").textContent = "";
+    el("flowError").textContent = tr("请检查步骤目标和网址");
+    el("applyFlow").disabled = true;
+  }
+}
+function renderSteps() {
+  const steps = visual.steps,
+    root = el("steps");
+  root.replaceChildren();
+  steps.forEach((step, i) => {
+    const row = make(root, "fieldset", "");
+    make(row, "legend", String(i + 1));
+    function choose(key, options) {
+      const select = make(row, "select", "");
+      for (const [value, label] of Object.entries(options))
+        make(select, "option", tr(label)).value = value;
+      select.value = step[key];
+      select.onchange = () => {
+        if (key === "action") step.value = "";
+        step[key] = select.value;
+        renderSteps();
+      };
+    }
+    function input(key, label) {
+      const field = make(make(row, "label", tr(label)), "input", "");
+      field.value = step[key];
+      field.oninput = () => {
+        step[key] = field.value;
+        previewFlow();
+      };
+    }
+    choose("action", {
+      click: "点击元素",
+      fill: "填写输入框",
+      waitFor: "等待可见",
+      assertText: "验证文本",
+      skipIfText: "存在则跳过",
+      navigate: "打开网址",
+    });
+    if (["click", "fill", "waitFor"].includes(step.action))
+      choose("locator", {
+        button: "按钮名称",
+        text: "精确文本",
+        label: "表单标签",
+        selector: "选择器",
+      });
+    input("target", step.action === "navigate" ? "URL" : "目标");
+    if (["fill", "skipIfText"].includes(step.action))
+      input("value", step.action === "fill" ? "填写内容" : "跳过说明");
+    for (const [offset, label] of [
+      [-1, "上移一步"],
+      [1, "下移一步"],
+      [0, "删除步骤"],
+    ]) {
+      button(row, tr(label), () => {
+        steps.splice(i, 1);
+        if (offset) steps.splice(i + offset, 0, step);
+        renderSteps();
+      }).disabled = i + offset < 0 || i + offset >= steps.length;
+    }
+  });
+  el("addStep").disabled = steps.length >= 100;
+  previewFlow();
+}
+el("flowMode").disabled = !window.legacyFlow;
+el("flowMode").onclick = () => {
+  originalSource = el("source").value;
+  visual = window.legacyFlow.readFlow(originalSource);
+  el("flowWarning").hidden = !!visual;
+  el("replaceFlow").checked = false;
+  visual ??= { version: 1, steps: [], message: "" };
+  el("flowMessage").value = visual.message;
+  renderSteps();
+  el("flowDialog").showModal();
+};
+el("replaceFlow").onchange = previewFlow;
+el("flowMessage").oninput = () => {
+  visual.message = el("flowMessage").value;
+  previewFlow();
+};
+el("addStep").onclick = () => {
+  visual.steps.push({
+    action: "click",
+    locator: "button",
+    target: "",
+    value: "",
+  });
+  renderSteps();
+  el("steps").lastElementChild.querySelector("input").focus();
+};
+el("cancelFlow").onclick = () => el("flowDialog").close();
+el("applyFlow").onclick = () => {
+  if (originalSource !== el("source").value) {
+    el("flowError").textContent = tr("脚本已变更请重新打开");
+    return;
+  }
+  previewFlow();
+  if (el("applyFlow").disabled) return;
+  const script = el("flowPreview").textContent;
+  if (codeEditor) codeEditor.replace(script);
+  else el("source").value = script;
+  el("source").oninput();
+  el("flowDialog").close();
+};
+el("flowDialog").onclose = () => {
+  if (el("flowDialog").open) return;
+  originalSource = visual = null;
+  el("steps").replaceChildren();
+  el("flowPreview").textContent = el("flowMessage").value = "";
 };

@@ -32,6 +32,19 @@ test("evidence and request matrix", { timeout: 90000 }, async (t) => {
         { name, day: "2026-12-29" },
         async () => true,
       );
+      if (name === "ready")
+        assert.deepEqual(
+          r.trace.map(([step]) => step),
+          [
+            "prepare",
+            "open",
+            "identify",
+            "inspect",
+            "prepareAction",
+            "commit",
+            "verify",
+          ],
+        );
       assert.deepEqual(
         [r.code, r.writes, r.clicks, r.pages],
         [code, writes, writes, 0],

@@ -112,18 +112,39 @@ pub fn dispatch(db: &mut Connection, req: &Value, mcp: bool) -> Option<Value> {
     Some(json!({"id":id,"jsonrpc":"2.0","result":result}))
 }
 
-/// This command is only registered with the desktop UI, never the MCP dispatcher.
-pub fn review(db: &mut Connection, row: i64, step: &str) -> Result<()> {
-    use crate::{engine, planner, runner};
+fn review_task(db: &Connection, row: i64) -> Result<(crate::engine::Task, String, Draft)> {
+    use crate::engine;
     let (body,stage):(String,String)=db.query_row("SELECT body,stage FROM drafts d WHERE rowid=? AND (stage='active' OR revision=(SELECT max(revision) FROM drafts WHERE id=d.id))",[row],|r|Ok((r.get(0)?,r.get(1)?)))?;
     let d: Draft = serde_json::from_str(&body)?;
     let mut t = engine::Task::demo(&d.name, &d.name);
     t.id = format!("draft-{}", d.id);
-    t.cron = d.cron;
+    t.cron = d.cron.clone();
     t.catch_up = false;
     t.source = "approved-mock".into();
     t.zone = iana_time_zone::get_timezone()?;
     t.site_zone = t.zone.clone();
+
+    Ok((t, stage, d))
+}
+pub fn preview(db: &Connection, row: i64, now: i64) -> Result<Value> {
+    let tx = db.unchecked_transaction()?;
+    let (mut t, stage, _) = review_task(&tx, row)?;
+    if stage == "active" {
+        let spec: String = tx.query_row(
+            "SELECT spec FROM versions WHERE task=? AND ends IS NULL",
+            [&t.id],
+            |r| r.get(0),
+        )?;
+        t = serde_json::from_str(&spec)?;
+    }
+    let paused = crate::planner::paused(&tx)?;
+    tx.commit()?;
+    Ok(json!({"zone":t.zone,"paused":paused,"times":crate::planner::upcoming(&t,now)?}))
+}
+/// This command is only registered with the desktop UI, never the MCP dispatcher.
+pub fn review(db: &mut Connection, row: i64, step: &str) -> Result<()> {
+    use crate::{engine, planner, runner};
+    let (mut t, stage, d) = review_task(db, row)?;
     let now = runner::now();
     if step == "trial" {
         t.source = "trial".into();
