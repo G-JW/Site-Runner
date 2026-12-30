@@ -4,10 +4,11 @@ import { test } from "node:test";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
 import { readFile } from "node:fs/promises";
-test("calendar navigation, drafts and responsive layout in Edge", async (t) => {
+test("calendar navigation, drafts and responsive layout in Edge", {timeout:60000}, async (t) => {
   const browser = await chromium.launch({ channel: "msedge" });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 960, height: 636 } });
+  page.setDefaultTimeout(15000);
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.route("**/*", async (route) => {

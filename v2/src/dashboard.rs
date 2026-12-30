@@ -143,7 +143,7 @@ pub fn repair(db: &mut Connection, id: i64) -> Result<()> {
         return Err("只能复查当天的异常".into());
     }
     let changed=db.execute("UPDATE jobs SET state='pending',repaired=1 WHERE day=?1 AND cutoff>=?2 AND json_extract(spec,'$.source') NOT IN ('trial','manual') AND ((id=?3 AND state='unknown') OR (code='LOGIN_REQUIRED' AND state='failed' AND EXISTS(
-    SELECT 1 FROM jobs src WHERE src.id=?3 AND src.code='LOGIN_REQUIRED' AND json_extract(src.spec,'$.profile')=json_extract(jobs.spec,'$.profile') AND json_extract(src.spec,'$.activity')=json_extract(jobs.spec,'$.activity'))))",params![today,now(),id])?;
+    SELECT 1 FROM jobs src WHERE src.id=?3 AND src.code='LOGIN_REQUIRED' AND coalesce(json_extract(src.spec,'$.browser'),'msedge')=coalesce(json_extract(jobs.spec,'$.browser'),'msedge') AND json_extract(src.spec,'$.profile')=json_extract(jobs.spec,'$.profile') AND json_extract(src.spec,'$.activity')=json_extract(jobs.spec,'$.activity'))))",params![today,now(),id])?;
     if changed == 0 {
         return Err("当前无法复查".into());
     }
@@ -151,6 +151,6 @@ pub fn repair(db: &mut Connection, id: i64) -> Result<()> {
 }
 
 pub fn details(db: &Connection, date: &str) -> Result<Value> {
-    let json:String=db.query_row("SELECT json_group_array(json_object('id',id,'day',day,'name',task,'scope',json_array(json_extract(spec,'$.profile'),json_extract(spec,'$.activity')),'source',json_extract(spec,'$.source'),'state',state,'code',code,'count',generation,'due',due,'writes',(SELECT coalesce(sum(writes),0) FROM attempts WHERE job=j.id)+coalesce((SELECT total FROM archived_writes WHERE job=j.id),0))) FROM (SELECT * FROM jobs WHERE day=? AND json_extract(spec,'$.source') NOT IN ('trial','manual') ORDER BY due DESC,id DESC) j",[date],|r|r.get(0))?;
+    let json:String=db.query_row("SELECT json_group_array(json_object('id',id,'day',day,'name',task,'scope',json_array(json_extract(spec,'$.profile'),json_extract(spec,'$.activity'),coalesce(json_extract(spec,'$.browser'),'msedge')),'source',json_extract(spec,'$.source'),'state',state,'code',code,'count',generation,'due',due,'writes',(SELECT coalesce(sum(writes),0) FROM attempts WHERE job=j.id)+coalesce((SELECT total FROM archived_writes WHERE job=j.id),0))) FROM (SELECT * FROM jobs WHERE day=? AND json_extract(spec,'$.source') NOT IN ('trial','manual') ORDER BY due DESC,id DESC) j",[date],|r|r.get(0))?;
     Ok(serde_json::from_str(&json)?)
 }

@@ -29,27 +29,29 @@ struct Worker {
 impl Batch {
     pub fn scheduled(&mut self, db: &mut Connection, id: i64) -> Result<()> {
         let login = db.query_row(
-            "SELECT (repaired AND code='LOGIN_REQUIRED') OR EXISTS(
-             SELECT 1 FROM preferences WHERE name='logged:'||json_extract(jobs.spec,'$.profile')
-           ) FROM jobs WHERE id=?",
+            "SELECT repaired AND code='LOGIN_REQUIRED' FROM jobs WHERE id=?",
             [id],
             |r| r.get(0),
         )?;
-        self.run(db, id, login, false)?;
-        if login {
-            db.execute("INSERT OR IGNORE INTO preferences SELECT 'logged:'||json_extract(spec,'$.profile'),'true' FROM jobs WHERE id=? AND state='done'",[id])?;
-        }
-        Ok(())
+        self.run(db, id, login, false)
     }
 
     pub fn run(&mut self, db: &mut Connection, id: i64, login: bool, headed: bool) -> Result<()> {
         let Some(l) = claim(db, id, now())? else {
             return Ok(());
         };
+        let session = format!("sim-login:{}", json!([l.task.browser, l.task.profile]));
+        let authenticated = login
+            || (l.task.adapter == "login"
+                && db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM preferences WHERE name=? AND value='true')",
+                    [&session],
+                    |r| r.get::<_, bool>(0),
+                )?);
         let (code, writes) = if l.prior == Some(true) {
             ("CONFIRMED_DONE".to_owned(), 0)
         } else {
-            match self.execute(db, &l, login, headed) {
+            match self.execute(db, &l, authenticated, headed) {
                 Ok(result) => result,
                 Err(_) => {
                     self.worker = None;
@@ -60,6 +62,17 @@ impl Batch {
         let ts = now();
         if !finish_with_writes(db, &l, ts, &code, (writes >= 0).then_some(writes))? {
             expire(db, &l, ts)?;
+        } else if login
+            && l.prior != Some(true)
+            && matches!(
+                code.as_str(),
+                "CHECKED_IN" | "ALREADY_DONE" | "CONFIRMED_DONE"
+            )
+        {
+            db.execute(
+                "INSERT OR REPLACE INTO preferences VALUES(?,'true')",
+                [session],
+            )?;
         }
         Ok(())
     }

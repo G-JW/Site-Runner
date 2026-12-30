@@ -86,7 +86,13 @@ pub(crate) fn insert(
     )?)
 }
 pub fn summary(db: &Connection, day: &str) -> Result<Value> {
-    let text:String=db.query_row("SELECT json_object('day',?1,'total',count(*),'done',count(*) FILTER(WHERE state='done'),'failed',count(*) FILTER(WHERE state='failed'),'unknown',count(*) FILTER(WHERE state='unknown'),'missed',count(*) FILTER(WHERE state IN ('missed','stopped')),'pending',count(*) FILTER(WHERE state IN ('pending','running')),'recovered',count(*) FILTER(WHERE state='done' AND repaired=1),'already',count(*) FILTER(WHERE code='ALREADY_DONE'),'next',min(due) FILTER(WHERE state='pending')) FROM jobs WHERE day=?1 AND json_extract(spec,'$.source') NOT IN ('trial','manual')",[day],|r|r.get(0))?;
+    let text:String=db.query_row("SELECT json_object('day',?1,'total',count(*),'done',count(*) FILTER(WHERE state='done'),'failed',count(*) FILTER(WHERE state='failed'),'unknown',count(*) FILTER(WHERE state='unknown'),'missed',count(*) FILTER(WHERE state IN ('missed','stopped')),'pending',count(*) FILTER(WHERE state IN ('pending','running')),'recovered',count(*) FILTER(WHERE state='done' AND repaired=1),'already',count(*) FILTER(WHERE state='done' AND code='ALREADY_DONE'),
+ 'visited',count(*) FILTER(WHERE state='done' AND code='VISITED'),
+ 'checked',count(*) FILTER(WHERE state='done' AND code='CHECKED_IN'),
+ 'confirmed',count(*) FILTER(WHERE state='done' AND code='CONFIRMED_DONE'),
+ 'stopped',count(*) FILTER(WHERE state='stopped'),
+ 'login',count(*) FILTER(WHERE state='failed' AND code='LOGIN_REQUIRED'),
+ 'next',min(due) FILTER(WHERE state='pending')) FROM jobs WHERE day=?1 AND json_extract(spec,'$.source') NOT IN ('trial','manual')",[day],|r|r.get(0))?;
     Ok(serde_json::from_str(&text)?)
 }
 fn event(
@@ -133,7 +139,7 @@ fn terminal(tx: &Transaction, id: i64, state: &str, code: &str, now: i64) -> Res
     if matches!(t.source.as_str(), "trial" | "manual") {
         return Ok(());
     }
-    let scope = json!([t.activity, t.profile]).to_string();
+    let scope = json!(["session", t.activity, t.profile, t.browser]).to_string();
     if state == "done" {
         let task_scope = json!([t.activity, t.profile, t.id]).to_string();
         // An old failed job remains in that day's denominator. Its presence must

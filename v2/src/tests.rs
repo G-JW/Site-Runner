@@ -1105,3 +1105,60 @@ fn recording_survives_view_loss_until_discard_or_quit() {
     recorder.shutdown();
     assert!(recorder.reserve(draft).is_err());
 }
+
+#[test]
+fn daily_distinguishes_visited_stopped_and_unknown_without_double_counting() {
+    let mut db = setup();
+    let mut t = Task::demo("browse", "A");
+    t.visit = Some(Visit {
+        stay_ms: 0,
+        detect_challenges: true,
+    });
+    t.activity = "visit".into();
+    let visit = schedule(&db, &t, DAY, 10, 100).unwrap();
+    let stopped = add(&mut db, "stopped", "B", 10);
+    let unknown = add(&mut db, "unknown", "C", 10);
+    let l = claim(&mut db, visit, 10).unwrap().unwrap();
+    finish(&mut db, &l, 11, "VISITED").unwrap();
+    stop(&mut db, stopped, 12).unwrap();
+    let l = claim(&mut db, unknown, 13).unwrap().unwrap();
+    assert!(permit(&mut db, &l, 14).unwrap());
+    finish(&mut db, &l, 15, "TIMEOUT").unwrap();
+    let s = summary(&db, DAY).unwrap();
+    assert_eq!(s["stopped"], 1);
+    assert_eq!(s["visited"], 1);
+    let mut body = String::new();
+    crate::notify::drain(&mut db, 16, |m| {
+        if m.kind == "daily" {
+            body = m.body.clone();
+        }
+        (200, None)
+    })
+    .unwrap();
+    for part in ["访问完成 1 项", "用户停止 1 项", "待核对 1 项", "请先核对"] {
+        assert!(body.contains(part), "{body}");
+    }
+    assert!(!body.contains("新签到"));
+}
+
+#[test]
+fn login_repair_isolated_by_browser_but_action_key_shared() {
+    let mut db = setup();
+    let now = crate::runner::now();
+    let today = crate::dashboard::day(now);
+    let mut ids = vec![];
+    let mut keys = vec![];
+    for browser in ["msedge", "chrome"] {
+        let mut t = Task::demo(browser, "one-profile");
+        t.browser = browser.into();
+        let id = schedule(&db, &t, &today, now, now + 300).unwrap();
+        let l = claim(&mut db, id, now).unwrap().unwrap();
+        keys.push(l.key.clone());
+        finish(&mut db, &l, now, "LOGIN_REQUIRED").unwrap();
+        ids.push(id);
+    }
+    assert_eq!(keys[0], keys[1]);
+    crate::dashboard::repair(&mut db, ids[0]).unwrap();
+    assert_eq!(summary(&db, &today).unwrap()["pending"], 1);
+    assert_eq!(count(&db, "deliveries"), 5);
+}

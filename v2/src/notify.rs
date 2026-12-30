@@ -33,7 +33,51 @@ pub fn message(
         } else {
             "【有问题】"
         };
-        (format!("{prefix}Site Runner · {done}/{n} · {} 月 {} 日",date.month(),date.day()),format!("完成 {done} 项（原本已签到 {} 项，已恢复 {} 项），失败 {} 项，待核对 {} 项，遗漏或停止 {} 项。",s["already"],s["recovered"],s["failed"],s["unknown"],s["missed"]))
+        let count = |key: &str| s[key].as_i64().unwrap_or_default().max(0);
+        let mut parts = Vec::new();
+        let mut part = |label: &str, n: i64| {
+            if n > 0 {
+                parts.push(format!("{label} {n} 项"));
+            }
+        };
+        let mut remaining = done;
+        for (key, label) in [
+            ("checked", "新签到"),
+            ("already", "原本已签到"),
+            ("confirmed", "核对已完成"),
+            ("visited", "访问完成"),
+        ] {
+            let num = count(key).min(remaining);
+            part(label, num);
+            remaining -= num;
+        }
+        part("其他完成", remaining);
+        let login = count("login").min(count("failed"));
+        let stopped = count("stopped").min(count("missed"));
+        part("登录失效", login);
+        part("其他失败", count("failed") - login);
+        part("待核对", count("unknown"));
+        part("用户停止", stopped);
+        part("错过计划", count("missed") - stopped);
+        let mut body = format!("{}。", parts.join("，"));
+        if count("recovered") > 0 {
+            body.push_str(&format!("其中 {} 项已恢复。", count("recovered")));
+        }
+        if count("unknown") > 0 {
+            body.push_str("请先核对可能已提交的任务。");
+        } else if login > 0 {
+            body.push_str("请重新登录并复查。");
+        } else if done < n {
+            body.push_str("请打开日历查看未完成项。");
+        }
+        (
+            format!(
+                "{prefix}Site Runner · {done}/{n} · {} 月 {} 日",
+                date.month(),
+                date.day()
+            ),
+            body,
+        )
     } else if kind == "test" {
         (
             "【测试】Site Runner".into(),
