@@ -12,6 +12,7 @@ test(
   { timeout: 60000 },
   async (t) => {
     let writes = 0,
+      redirect = false,
       optimistic = false,
       done = false;
     const root = mkdtempSync(join(tmpdir(), "site-live-"));
@@ -24,7 +25,20 @@ test(
         );
         return res.end("signed in");
       }
+      if (req.url === "/second" && req.method === "POST") {
+        writes++;
+        return res.end("unexpected");
+      }
       if (req.url === "/claim" && req.method === "POST") {
+        if (!req.headers.cookie?.includes("account=fixture")) {
+          res.statusCode = 401;
+          return res.end();
+        }
+        if (redirect) {
+          writes++;
+          res.writeHead(307, { Location: "/second" });
+          return res.end();
+        }
         writes++;
         done = !optimistic;
         return res.end("ok");
@@ -128,6 +142,12 @@ test(
     opts.readOnly = true;
     assert.equal((await run()).code, "SUBMISSION_UNKNOWN");
     assert.equal(writes, 3);
+    opts.readOnly = false;
+    redirect = true;
+    const redirected = await run();
+    assert.equal(redirected.code, "SUBMISSION_UNKNOWN");
+    assert.equal(writes, 4, "307 must not replay a committed POST");
+    assert.equal(redirected.metrics.postStatus, 307);
   },
 );
 
@@ -141,6 +161,10 @@ test(
       unsafe = false;
     const server = createServer((req, res) => {
       res.setHeader("Content-Type", "text/html");
+      if (req.url === "/jump") {
+        res.writeHead(302, { Location: "/visit" });
+        return res.end();
+      }
       if (req.method === "POST" || req.url === "/visit") {
         writes++;
         done = true;
@@ -229,6 +253,10 @@ test(
     live.path = "/status";
     assert.equal((await run()).code, "CONTRACT_INVALID");
     live.path = "/visit";
+    site.statusPath = "/jump";
+    assert.equal((await run()).code, "NETWORK_ERROR");
+    assert.equal(writes, 2);
+    site.statusPath = "/check";
     assert.equal((await run()).code, "CONFIRMED_DONE");
     assert.equal(writes, 3);
   },

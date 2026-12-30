@@ -32,7 +32,12 @@ fn site(db: &Connection, row: i64) -> Result<Value> {
         .parent()
         .ok_or("缺少目录")?
         .join("web-profiles");
-    let dir = base.join(&key);
+    // Existing Edge directories retain their path. The action ledger uses
+    // the unsuffixed key, so changing a browser cannot grant a second write.
+    let dir = match s["browser"].as_str() {
+        Some(browser @ ("chrome" | "chromium")) => base.join(format!("{key}-{browser}")),
+        _ => base.join(&key),
+    };
     for path in [&base, &dir] {
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
@@ -127,7 +132,7 @@ pub fn login(db: &Connection, row: i64, url: &str) -> Result<()> {
         .spawn()?;
     writeln!(child.stdin.take().ok_or("缺少输入")?, "{}", cfg)?;
     if !child.wait()?.success() {
-        return Err("无法登录，请检查 Edge、网址和档案占用情况".into());
+        return Err("无法登录，请检查所选浏览器、网址和档案占用情况".into());
     }
     Ok(())
 }
@@ -202,6 +207,9 @@ fn prepare(db: &Connection, v: &Value) -> Result<(Task, Value)> {
         field(&cfg, "key")?,
     );
     t.activity = format!("checkin:{path}");
+    if let Some("chrome" | "chromium") = s["browser"].as_str() {
+        t.browser = field(s, "browser")?.to_owned();
+    }
     t.source = "real".into();
     t.adapter = format!("web:{row}:{}", v["expected"]);
     t.zone = field(s, "zone")?.into();
@@ -220,6 +228,7 @@ pub fn payload(db: &Connection, t: &Task, job: i64) -> Result<Value> {
         || approved.id != t.id
         || approved.profile != t.profile
         || approved.activity != t.activity
+        || approved.browser != t.browser
         || !match t.source.as_str() {
             "trial" => v["trial"] == job && v["code"] == "PENDING",
             "real" => v["enabled"] == 1 && v["passed"] == 1,

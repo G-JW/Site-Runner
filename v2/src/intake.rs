@@ -3,11 +3,12 @@ use crate::engine::Result;
 use serde_json::{json, Value};
 use url::Url;
 
-pub const FIELDS: [&str; 15] = [
+pub const FIELDS: [&str; 16] = [
     "url",
     "entry",
     "zone",
     "profile",
+    "browser",
     "accountCheck",
     "loggedIn",
     "loginRequired",
@@ -26,6 +27,7 @@ pub fn schema() -> Value {
     for field in FIELDS {
         properties[field] = match field {
             "steps" => json!({"type":"string","maxLength":4096}),
+            "browser" => json!({"enum":["msedge","chrome","chromium"]}),
             "entry" => json!({"enum":["unknown","readOnly","write"]}),
             "url" => {
                 json!({"type":"string","maxLength":1024,"description":"Public HTTPS entry without credentials, query or fragment"})
@@ -93,6 +95,9 @@ pub fn inspect(site: &Value) -> Result<Vec<&'static str>> {
     if !get("zone").is_empty() && get("zone").parse::<chrono_tz::Tz>().is_err() {
         return Err("invalid time zone".into());
     }
+    if !matches!(get("browser"), "" | "msedge" | "chrome" | "chromium") {
+        return Err("invalid browser source".into());
+    }
     let entry = get("entry");
     if !matches!(entry, "" | "unknown" | "readOnly" | "write") {
         return Err("invalid entry type".into());
@@ -111,7 +116,7 @@ pub fn inspect(site: &Value) -> Result<Vec<&'static str>> {
     }
     let mut missing = Vec::new();
     for key in FIELDS {
-        if key == "steps" || (key == "button" && entry == "write") {
+        if matches!(key, "steps" | "browser") || (key == "button" && entry == "write") {
             continue;
         }
         if key == "statusPath" && entry == "readOnly" {

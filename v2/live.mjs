@@ -4,9 +4,12 @@ import { chromium } from "playwright";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-async function profile(dir, headless) {
+async function profile(dir, headless, browser) {
+  const channel = browser || "msedge";
+  if (!["msedge", "chrome", "chromium"].includes(channel))
+    throw Error("unsupported browser");
   return chromium.launchPersistentContext(dir, {
-    channel: "msedge",
+    channel: channel === "chromium" ? undefined : channel,
     headless,
     serviceWorkers: "block",
     acceptDownloads: false,
@@ -15,7 +18,7 @@ async function profile(dir, headless) {
 }
 
 export async function login({ dir, site }, fixture) {
-  const ctx = await profile(dir, !!fixture);
+  const ctx = await profile(dir, !!fixture, site.browser);
   try {
     const page = ctx.pages()[0] ?? (await ctx.newPage());
     const closed = new Promise((resolve) => ctx.once("close", resolve));
@@ -81,7 +84,7 @@ export async function liveCheck({ day, live, readOnly }, permit, progress) {
     opens = 0,
     armed = false,
     intent = false;
-  let submission;
+  let submission, settlement;
   const metrics = { info: 0, warn: 0, error: 0, blocked: 0 };
   const trace = [["prepare", 0]],
     start = performance.now();
@@ -193,7 +196,7 @@ export async function liveCheck({ day, live, readOnly }, permit, progress) {
       )
     )
       return result("CONTRACT_INVALID");
-    ctx = await profile(dir, true);
+    ctx = await profile(dir, true, site.browser);
     ctx.setDefaultTimeout(3500);
     page = ctx.pages()[0] ?? (await ctx.newPage());
     ctx.on("response", (r) => {
@@ -202,6 +205,28 @@ export async function liveCheck({ day, live, readOnly }, permit, progress) {
     ctx.on("requestfailed", (r) => {
       if (r === submission) metrics.postFailed = 1;
     });
+    // Redirected requests can bypass a second route handler. Resolve exactly
+    // one HTTP hop here, never letting a 307/308 replay the write.
+    async function singleHop(route, write) {
+      let response;
+      try {
+        response = await route.fetch({
+          maxRedirects: 0,
+          maxRetries: 0,
+          timeout: 6500,
+        });
+        if (write) metrics.postStatus = response.status();
+        if (response.status() >= 300 && response.status() < 400) {
+          metrics.blocked++;
+          await route.abort();
+        } else await route.fulfill({ response });
+      } catch {
+        if (write) metrics.postFailed = 1;
+        await route.abort().catch(() => {});
+      } finally {
+        await response?.dispose().catch(() => {});
+      }
+    }
     await ctx.route("**/*", async (route) => {
       const req = route.request(),
         url = new URL(req.url());
@@ -212,8 +237,12 @@ export async function liveCheck({ day, live, readOnly }, permit, progress) {
         req.method() === "GET" &&
         url.origin === origin &&
         url.pathname === endpoint.pathname;
-      if (!submitGet && ["GET", "HEAD", "OPTIONS"].includes(req.method()))
+      if (!submitGet && ["GET", "HEAD", "OPTIONS"].includes(req.method())) {
+        // Even a read-only navigation redirect must not reach the GET action.
+        if (mode === "get" && req.method() === "GET")
+          return singleHop(route, false);
         return route.continue();
+      }
       if (
         !armed ||
         req.frame() !== (frame ?? page.mainFrame()) ||
@@ -230,7 +259,8 @@ export async function liveCheck({ day, live, readOnly }, permit, progress) {
       submission = req;
       writes++;
       armed = false;
-      await route.continue();
+      settlement = singleHop(route, true);
+      await settlement;
     });
     await ctx.routeWebSocket("**/*", (socket) => socket.close());
     enter("open");
@@ -382,6 +412,7 @@ export async function liveCheck({ day, live, readOnly }, permit, progress) {
       metrics.actionError = 1; // Reconcile, never replay.
     }
     armed = false;
+    await settlement;
     enter("reconcile");
     if (!writes || !today()) return unknown();
     frame = undefined;

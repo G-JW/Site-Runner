@@ -609,3 +609,10 @@ Object.assign(window.englishLabels, {
   已导入: "Imported",
   站点: "Sites",
 });
+Object.assign(window.englishLabels, {
+  "请在独立档案中手动登录，完成后关闭窗口。切换浏览器需要重新登录。":
+    "Sign in manually and close the window. Switching browsers requires signing in again.",
+  "同一浏览器、网站来源和别名共享登录状态。检查登录只访问只读页面，不执行签到脚本。":
+    "Sessions are shared by browser, origin and alias. Checks use the read-only page and never run the script.",
+  打开浏览器登录: "Open browser to sign in",
+});

@@ -2009,6 +2009,7 @@ el("generateGuide").onclick = async () => {
 };
 
 const intakeLabels = {
+  browser: "浏览器",
   steps: "签到前置步骤",
   url: "公开网址",
   entry: "打开页面",
@@ -2027,7 +2028,7 @@ const intakeLabels = {
 };
 const intakeForm = el("intakeForm");
 for (const [key, label] of Object.entries(intakeLabels)) {
-  if (["url", "entry", "steps"].includes(key)) continue;
+  if (["url", "entry", "steps", "browser"].includes(key)) continue;
   const field = make(
     make(
       el(
@@ -2201,6 +2202,13 @@ intakeForm.onsubmit = async (e) => {
   }
 };
 
+function profileBrowser(d) {
+  return (
+    { chrome: "Google Chrome", chromium: tr("托管 Chromium") }[
+      d.site.browser
+    ] || "Microsoft Edge"
+  );
+}
 async function openLive(d) {
   const panel = el("livePanel");
   panel.replaceChildren();
@@ -2209,7 +2217,7 @@ async function openLive(d) {
   make(
     panel,
     "p",
-    [d.site.url, d.site.profile, d.site.zone, d.cron]
+    [d.site.url, profileBrowser(d), d.site.profile, d.site.zone, d.cron]
       .filter(Boolean)
       .join(" · "),
   );
@@ -2226,11 +2234,9 @@ async function openLive(d) {
     make(
       panel,
       "p",
-      tr(
-        "使用独立 Edge 档案。请在新窗口手动登录，完成后关闭窗口。相同站点和档案别名共用登录状态。",
-      ),
+      tr("请在独立档案中手动登录，完成后关闭窗口。切换浏览器需要重新登录。"),
     );
-    const login = button(panel, tr("打开 Edge 登录"), () =>
+    const login = button(panel, tr("打开浏览器登录"), () =>
       busy(async () => {
         msg.textContent = tr("等待关闭登录窗口");
         await invoke("live_login", { row: d.row, url: d.site.url });
@@ -2427,7 +2433,7 @@ el("accountManager").onclick = () => {
     dialog,
     "p",
     tr(
-      "相同来源和别名共享 Edge 登录状态。检查登录只访问只读页面，不执行签到脚本。",
+      "同一浏览器、网站来源和别名共享登录状态。检查登录只访问只读页面，不执行签到脚本。",
     ),
   );
   const groups = new Map();
@@ -2435,7 +2441,11 @@ el("accountManager").onclick = () => {
     (d) =>
       d.target === "site" && d.site?.profile && d.site.entry === "readOnly",
   )) {
-    const key = new URL(d.site.url).origin + " · " + d.site.profile;
+    const key = [
+      new URL(d.site.url).origin,
+      profileBrowser(d),
+      d.site.profile,
+    ].join(" · ");
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(d);
   }
@@ -2487,7 +2497,7 @@ el("accountManager").onclick = () => {
       }
     }
     button(box, tr("检查登录"), () => act("check"), "primary");
-    button(box, tr("打开 Edge 登录"), () => act("login"));
+    button(box, tr("打开浏览器登录"), () => act("login"));
     button(box, tr("查看占用"), () => act("size"));
     button(box, tr("添加另一账号"), async () => {
       const d = current();

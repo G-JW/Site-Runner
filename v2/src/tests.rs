@@ -1609,3 +1609,15 @@ fn private_channels_save_redacts_and_separates_alerts_and_daily() {
     assert_eq!(sent, 2);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn profile_source_is_allowlisted_and_optional() {
+    let mut site = serde_json::json!({"url":"https://example.invalid","entry":"readOnly"});
+    let gaps = crate::intake::inspect(&site).unwrap();
+    for browser in ["msedge", "chrome", "chromium"] {
+        site["browser"] = browser.into();
+        assert_eq!(crate::intake::inspect(&site).unwrap(), gaps);
+    }
+    site["browser"] = "../other".into();
+    assert!(crate::intake::inspect(&site).is_err());
+}
