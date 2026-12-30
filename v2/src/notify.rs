@@ -13,6 +13,8 @@ pub struct Message {
     pub kind: String,
     pub title: String,
     pub body: String,
+    #[serde(skip)]
+    legacy: Value,
 }
 pub fn message(
     id: i64,
@@ -126,7 +128,21 @@ pub fn message(
     if delayed && !resolved {
         body.insert_str(0, "延迟送达 · ")
     }
+    let alert = match kind.as_str() {
+        "test" => false,
+        "daily" => done < n || n == 0,
+        "manual" => done < n,
+        _ => true,
+    };
+    let mut legacy = json!({"level":if alert {"alert"} else {"normal"}});
+    if kind == "manual" {
+        legacy["batch"] = json!({"total":n,"success":done,"failed":n-done,"failedSites":[]});
+        if channel == "webhook" && s["failedSites"].is_array() {
+            legacy["batch"]["failedSites"] = s["failedSites"].clone();
+        }
+    }
     Ok(Message {
+        legacy,
         id,
         day,
         channel,
@@ -169,7 +185,7 @@ pub(crate) fn claim_batch(
       AND NOT EXISTS(SELECT 1 FROM deliveries busy WHERE busy.channel=d.channel AND busy.state='sending')
     ) SELECT * FROM ready WHERE NOT ?2 OR position=1 ORDER BY kind='daily',id,channel LIMIT 100")?.query_map(params![now,one_per_channel,only],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,bool>(5)?,r.get::<_,i64>(6)?,r.get::<_,usize>(7)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     for (id, channel, kind, code, snapshot, resolved, created, tries) in queue {
-        let m = message(
+        let mut m = message(
             id,
             channel,
             kind,
@@ -178,6 +194,11 @@ pub(crate) fn claim_batch(
             resolved,
             now - created > 60,
         )?;
+        m.legacy["timestamp"] = Value::String(
+            chrono::DateTime::from_timestamp(created, 0)
+                .ok_or("invalid notification timestamp")?
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        );
         if tries > 0 && now - created >= 86400 {
             db.execute(
                 "UPDATE deliveries SET state='failed' WHERE event=? AND channel=?",
@@ -265,6 +286,7 @@ pub fn drain(
 pub enum Endpoint<'a> {
     Ntfy { root: &'a str, topic: &'a str },
     Webhook(&'a str),
+    LegacyWebhook(&'a str, bool),
 }
 pub fn post(m: &Message, destination: Endpoint, token: Option<&str>) -> (u16, Option<i64>) {
     let (url, body) = match destination {
@@ -272,6 +294,18 @@ pub fn post(m: &Message, destination: Endpoint, token: Option<&str>) -> (u16, Op
             format!("{}/", root.trim_end_matches('/')),
             json!({"topic":topic,"title":m.title,"message":m.body,"priority":if m.kind=="alert"{4}else{3}}),
         ),
+        Endpoint::LegacyWebhook(url, include_names) => {
+            let mut payload = m.legacy.clone();
+            if payload["timestamp"].is_null() {
+                return (400, None);
+            }
+            if !include_names && payload["batch"].is_object() {
+                payload["batch"]["failedSites"] = json!([]);
+            }
+            payload["title"] = Value::String(m.title.clone());
+            payload["body"] = Value::String(m.body.clone());
+            (url.into(), payload)
+        }
         Endpoint::Webhook(url) => (url.into(), json!({"version":2,"event":m})),
     };
     if !(url.starts_with("https://") || url.starts_with("http://127.0.0.1:")) {
@@ -321,10 +355,21 @@ pub fn manual_summary(
     stopped: bool,
     now: i64,
 ) -> Result<Option<i64>> {
+    manual_report(db, total, failed, stopped, now, &[])
+}
+
+pub fn manual_report(
+    db: &Connection,
+    total: usize,
+    failed: usize,
+    stopped: bool,
+    now: i64,
+    names: &[String],
+) -> Result<Option<i64>> {
     if total == 0 {
         return Ok(None);
     }
-    if failed > total {
+    if failed > total || names.len() > failed {
         return Err("invalid batch counts".into());
     }
     let reason = if failed > 0 || stopped {
@@ -334,7 +379,16 @@ pub fn manual_summary(
     };
     let day = crate::dashboard::day(now);
     let tx = db.unchecked_transaction()?;
-    let snapshot = json!({"day":day,"total":total,"done":total-failed,"stopped":stopped});
+    let mut snapshot = json!({"day":day,"total":total,"done":total-failed,"stopped":stopped});
+    if !names.is_empty()
+        && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM preferences WHERE name='legacy_site_names')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        snapshot["failedSites"] = json!(names);
+    }
     tx.execute(
         "INSERT INTO events(day,kind,scope,reason,created,snapshot) VALUES(?,'manual','',?,?,?)",
         params![day, reason, now, snapshot.to_string()],

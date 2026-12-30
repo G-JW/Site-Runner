@@ -4,10 +4,12 @@ import { test } from "node:test";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
 import { readFile } from "node:fs/promises";
-test("calendar navigation, drafts and responsive layout in Edge", {timeout:60000}, async (t) => {
+test("Calendar and drafts in Edge", { timeout: 60000 }, async (t) => {
   const browser = await chromium.launch({ channel: "msedge" });
   t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 960, height: 636 } });
+  const page = await browser.newPage({
+    viewport: { width: 960, height: 636 },
+  });
   page.setDefaultTimeout(15000);
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -78,6 +80,14 @@ test("calendar navigation, drafts and responsive layout in Edge", {timeout:60000
       daily: { hour: 9, minute: 0, enabled: true },
       drafts: [
         {
+          row: 2,
+          name: "pending",
+          revision: 2,
+          target: "site",
+          site: { url: "https://example.invalid/" },
+          missing: ["zone"],
+        },
+        {
           row: 1,
           name: "demo",
           revision: 1,
@@ -105,57 +115,62 @@ test("calendar navigation, drafts and responsive layout in Edge", {timeout:60000
     window.__TAURI__ = {
       core: {
         invoke: async (op, args) =>
-          op === "recording_state"
-            ? window.recording
-            : op === "record_lab"
-              ? (window.recording = args.cancel
-                  ? null
-                  : { running: true, draft: args.draft })
-              : op === "automation_paths"
-                ? {
-                    platform: "macos",
-                    executable: "/app/runnerctl",
-                    userData: "/app/data",
-                  }
-                : op === "preview_schedule" || op === "preview_agent"
+          op === "scratch"
+            ? "value" in args
+              ? (window[args.slot + "Scratch"] = args.value)
+              : window[args.slot + "Scratch"]
+            : op === "recording_state"
+              ? window.recording
+              : op === "record_lab"
+                ? (window.recording = args.cancel
+                    ? null
+                    : { running: true, draft: args.draft })
+                : op === "automation_paths"
                   ? {
-                      source: "daily",
-                      zone: "UTC",
-                      times: ["2026-12-30 09:00"],
+                      platform: "macos",
+                      executable: "/app/runnerctl",
+                      userData: "/app/data",
                     }
-                  : op === "try_draft"
+                  : op === "preview_schedule" || op === "preview_agent"
                     ? {
-                        code: "CHECKED_IN",
-                        writes: 1,
-                        evidence: "daily-status",
+                        source: "daily",
+                        changed: ["entry", "cron"],
+                        zone: "UTC",
+                        times: ["2026-12-30 09:00"],
                       }
-                    : op === "catalog"
-                      ? (window.lastEdit = args)
-                      : op === "templates"
-                        ? templates
-                        : op === "status"
-                          ? data
-                          : op === "day_jobs"
-                            ? data.jobs
-                            : op === "records"
-                              ? [
-                                  {
-                                    time: 100,
-                                    name: "历史任务",
-                                    stage: "inspect",
-                                    trace: [
-                                      ["open", 0],
-                                      ["inspect", 217],
-                                    ],
-                                    evidence: "daily-status",
-                                    opens: 1,
-                                    clicks: 0,
-                                    code: "ALREADY_DONE",
-                                    generation: 1,
-                                    writes: 0,
-                                  },
-                                ]
-                              : false,
+                    : op === "try_draft"
+                      ? {
+                          code: "CHECKED_IN",
+                          writes: 1,
+                          evidence: "daily-status",
+                        }
+                      : op === "catalog"
+                        ? (window.lastEdit = args)
+                        : op === "templates"
+                          ? templates
+                          : op === "status"
+                            ? data
+                            : op === "day_jobs"
+                              ? data.jobs
+                              : op === "records"
+                                ? [
+                                    {
+                                      time: 100,
+                                      name: "历史任务",
+                                      stage: "inspect",
+                                      trace: [
+                                        ["open", 0],
+                                        ["inspect", 217],
+                                      ],
+                                      evidence: "daily-status",
+                                      opens: 1,
+                                      clicks: 0,
+                                      code: "ALREADY_DONE",
+                                      generation: 1,
+                                      writes: 0,
+                                    },
+                                  ]
+                                : false,
       },
       event: {
         listen: async (name, callback) => {
@@ -189,6 +204,27 @@ test("calendar navigation, drafts and responsive layout in Edge", {timeout:60000
     ).toBeTruthy();
   }
   await page.locator("[data-view=plans]").click();
+  const pending = page.locator("#drafts .line").filter({ hasText: "pending" });
+  await expect(pending).toContainText("重置时区");
+  await expect(pending.getByRole("button")).toHaveCount(2);
+  await pending.getByText("查看变更与计划").click();
+  await expect(pending).toContainText("相较上一版已修改");
+  await expect(pending).toContainText("仅预览，不会执行");
+  await pending.getByText("编辑站点资料").click();
+  await expect(page.locator("#intake [name=url]")).toHaveValue(
+    "https://example.invalid/",
+  );
+  await page.locator("#intake [name=zone]").fill("Asia/Shanghai");
+  expect(await page.evaluate(() => window.intakeScratch.site.zone)).toBe(
+    "Asia/Shanghai",
+  );
+  await page.locator("#intake .primary").click();
+  await expect(page.locator("#intake")).toBeHidden();
+  expect(await page.evaluate(() => window.lastEdit.value)).toMatchObject({
+    expected: 2,
+    name: "site",
+    site: { zone: "Asia/Shanghai" },
+  });
   await page.locator("#drafts").getByText("预览未来三次计划").click();
   await expect(page.locator("#drafts")).toContainText("UTC · 2026-12-30 09:00");
   await page.locator("#library").click();
@@ -220,6 +256,9 @@ test("calendar navigation, drafts and responsive layout in Edge", {timeout:60000
   await page.locator("#flowMode").click();
   await page.locator("#addStep").click();
   await page.locator("#steps input").first().fill("查看状态");
+  expect(
+    await page.evaluate(() => window.templateScratch.flow.steps[0].target),
+  ).toBe("查看状态");
   await page.locator("#applyFlow").click();
   expect(await page.locator("#source").inputValue()).toContain(
     'name: "查看状态"',
@@ -239,7 +278,8 @@ test("calendar navigation, drafts and responsive layout in Edge", {timeout:60000
   await page.locator("#discardTemplate").click();
   await page.locator("#closeTemplates").click();
   await page.evaluate(() => {
-    window.recording = { draft: { script: "original" }, running: true };
+    window.templateScratch = { item: { script: "original" } };
+    window.recording = { draft: { script: "before edits" }, running: true };
   });
   await page.locator("#library").click();
   await expect(page.locator("#source")).toHaveValue("original");
@@ -291,7 +331,7 @@ test("calendar navigation, drafts and responsive layout in Edge", {timeout:60000
   await expect(page.locator("#detectChallenges")).not.toBeChecked();
   await page.locator("#taskType").selectOption("checkin");
   await expect(page.locator("#stayMs")).toBeDisabled();
-  await page.locator("[name=profile]").fill("A");
+  await page.locator("#siteForm [name=profile]").fill("A");
   await page.locator("#siteForm [name=enabled]").check();
   await page.locator("#previewSchedule").click();
   await expect(page.locator("#scheduleResult")).toContainText(
@@ -302,7 +342,7 @@ test("calendar navigation, drafts and responsive layout in Edge", {timeout:60000
   await page.locator("#siteForm summary").click();
   await page.locator("#tryDraft").click();
   await expect(page.locator("#trialResult")).toContainText("签到成功");
-  await page.locator("[name=profile]").fill("B");
+  await page.locator("#siteForm [name=profile]").fill("B");
   await expect(page.locator("#trialResult")).toBeEmpty();
   await page.locator("#discard").click();
   await page.locator("[data-view=settings]").click();

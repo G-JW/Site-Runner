@@ -95,7 +95,10 @@
         /><button id="setFolder">保存分组计划</button>
       </details>
       <hr />
-      <h3>Agent 草稿</h3>
+      <div class="row">
+        <h3>站点与 Agent 草稿</h3>
+        <button id="newSiteDraft">录入网址</button>
+      </div>
       <div id="drafts"></div>
     </section>
     <section id="log" class="panel" hidden>
@@ -310,6 +313,47 @@
         <button class="primary">保存</button
         ><button type="button" id="discard">放弃修改</button>
       </div>
+    </form>
+  </dialog>
+  <dialog id="intake">
+    <form id="intakeForm">
+      <h2>站点资料</h2>
+      <p>
+        只保存禁用草稿，不会访问网址。仅填写公开信息，不要输入账号、密码、令牌或含私密信息的链接。
+      </p>
+      <label
+        >草稿标识<input
+          id="intakeId"
+          required
+          maxlength="64"
+          pattern="[A-Za-z0-9_\-]+"
+      /></label>
+      <label
+        >公开网址<input
+          name="url"
+          type="url"
+          required
+          maxlength="1024"
+          placeholder="https://example.org/"
+      /></label>
+      <label
+        >打开页面<select name="entry">
+          <option value="unknown">影响未知</option>
+          <option value="readOnly">只读</option>
+          <option value="write">访问即提交</option>
+        </select></label
+      >
+      <div id="siteBasics"></div>
+      <label
+        >Cron<input id="intakeCron" maxlength="64" placeholder="0 9 * * *"
+      /></label>
+      <details>
+        <summary>页面判断依据</summary>
+        <div id="siteSignals"></div>
+      </details>
+      <p id="intakeError" role="alert"></p>
+      <button class="primary">保存禁用草稿</button
+      ><button id="closeIntake" type="button">取消</button>
     </form>
   </dialog>
   <dialog id="transfer">

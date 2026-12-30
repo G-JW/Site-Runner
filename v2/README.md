@@ -59,6 +59,12 @@ node v2/mac-lab.mjs
 {"name":"validate","arguments":{"version":"checkin/v2","id":"demo","expected":0,"request":"demo-1","name":"ready","cron":"0 9 * * *"}}
 ```
 
+在「自动化 → 录入网址」可只填公开的 HTTPS 网址，保存后按缺项逐步补充时区、登录和当日完成的判断依据。资料按版本存入本机验证库，旧版本会保留。「查看变更与计划」可核对上一版以来变动的字段。填写时区和 Cron 后可预览三次计划时间。请勿填入账号、密码、令牌、私有链接或真实页面内容。录入不会访问站点，资料齐全后仍禁止试运行和发布。接口可读 contract.siteIntake.schema，下面的请求仅校验，响应中 missing 列出待补字段。首次保存用 expected=0，更新时传当前版本号和新的 request。
+
+```jsonl
+{"name":"validate","arguments":{"version":"checkin/v2","id":"example","expected":0,"request":"example-1","name":"site","cron":"","site":{"url":"https://example.invalid/visit"}}}
+```
+
 save_draft 复用 validate 参数，默认拒绝。设置里可按 CLI 或 MCP 接口授权 24 小时或撤销。同一接口内不区分进程身份。草稿保存后仍禁用，试运行和激活分开确认。授权期间可用 trial_report 传入 id 和 request 查询试运行结果。设置页展示最近 20 次权限检查。契约见 [contract.json](contract.json)。
 
 ## 通知
@@ -99,7 +105,9 @@ printf '%s' 'export default async function run({ page, expect }) { await expect(
 
 新建的私有快照、迁移前副本和回滚前副本均生成同名 .sha256 校验文件，请随数据库一并保留。恢复遇到校验不符、异常校验文件或未合并的写入日志会停止。旧快照缺少校验文件时会输出提示，继续使用 SQLite 完整性检查。校验文件只检查意外改动，不能证明来源可信。仅恢复自己的可信副本。
 
-录制开始时，后台核心在内存保留当时的模板副本。关闭主窗口不会取消 Edge 模拟页录制。重新打开「自动化 → 脚本模板」可恢复这份副本并查看进度或录制结果，明确选择替换后才改变编辑内容。放弃、保存模板或退出验证程序会结束并释放该录制。录制期间后续未保存的手写改动不在起始副本内。
+录制开始时，后台核心在内存保留当时的模板副本。关闭主窗口不会取消 Edge 模拟页录制。重新打开「自动化 → 脚本模板」可恢复这份副本并查看进度或录制结果，明确选择替换后才改变编辑内容。放弃、保存模板或退出验证程序会结束并释放该录制。关窗后重新打开模板库会优先恢复最近编辑的双语字段、脚本和未应用的可视化步骤。录入网址时的未保存内容可通过「录入网址」恢复。两种编辑器各保留一份内存草稿，保存、取消编辑或完全退出程序后清除。
+
+Webhook 默认沿用验证版的 v2 格式。旧接收端可在 channels.private.json 中设置 `"webhook_format":"legacy"`，以 JSON POST 接收 0.4.4 的 title、body、level、timestamp 字段。时间戳固定为事件产生时间。手动批次额外包含 batch 的 total、success、failed、failedSites。默认 failedSites 为空数组，只有显式添加 `"webhook_site_names":true` 时才把失败任务显示名写入事件快照并投递给旧版 Webhook。名称可能包含个人信息，使用前请检查。切换格式或名称授权会取消该渠道尚未发送的旧版次消息。当前不读取旧自定义请求头和方法。
 
 在 channels.private.json 中，scheduled 默认为 true。设为 false 会关闭计划告警和日报的实际投递，保留应用内结果。ntfy_manual 和 webhook_manual 独立控制手动单站及批次通知，省略即关闭。normal 只发正常完成，alert 只发故障或用户停止，all 两类都发。未尝试任何任务时不产生批次消息。手动消息不计入日报。CLI 只发送本次批次，失败重试由后续后台或到期唤醒处理。
 

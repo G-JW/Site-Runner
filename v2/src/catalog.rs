@@ -184,6 +184,13 @@ pub fn save(db: &mut Connection, v: &Value) -> Result<String> {
     Ok(s.id)
 }
 pub fn edit(db: &mut Connection, op: &str, v: &Value) -> Result<()> {
+    if op == "site_draft" {
+        if v["name"] != "site" {
+            return Err("invalid draft type".into());
+        }
+        crate::agent::call(db, &serde_json::json!({"name":"save_draft","arguments":v}))?;
+        return Ok(());
+    }
     if op == "retention" {
         let days = if v["enabled"] == false {
             None
@@ -216,12 +223,18 @@ pub fn edit(db: &mut Connection, op: &str, v: &Value) -> Result<()> {
             .find(|s| s.id == v["id"])
             .ok_or("找不到任务")?;
         let result = manual(db, &s, false)?;
-        crate::notify::manual_summary(
+        let failed = result["status"] != "success";
+        crate::notify::manual_report(
             db,
             1,
-            usize::from(result["status"] != "success"),
+            usize::from(failed),
             false,
             runner::now(),
+            if failed {
+                std::slice::from_ref(&s.name)
+            } else {
+                &[]
+            },
         )?;
         return Ok(());
     }

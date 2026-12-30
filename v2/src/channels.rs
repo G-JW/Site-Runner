@@ -7,6 +7,14 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use url::Url;
+#[derive(Default, Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum WebhookFormat {
+    Legacy,
+    #[default]
+    V2,
+}
+
 #[derive(Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
@@ -18,6 +26,8 @@ pub struct Settings {
     pub topic: String,
     pub token: String,
     pub webhook: String,
+    pub webhook_format: WebhookFormat,
+    pub webhook_site_names: bool,
 }
 impl Settings {
     pub fn load(dir: &Path) -> Result<Option<Self>> {
@@ -51,7 +61,13 @@ impl Settings {
                 (!self.token.is_empty()).then_some(&self.token),
             ),
             "webhook" if !self.webhook.is_empty() => {
-                notify::post(m, Endpoint::Webhook(&self.webhook), None)
+                let endpoint = match self.webhook_format {
+                    WebhookFormat::Legacy => {
+                        Endpoint::LegacyWebhook(&self.webhook, self.webhook_site_names)
+                    }
+                    WebhookFormat::V2 => Endpoint::Webhook(&self.webhook),
+                };
+                notify::post(m, endpoint, None)
             }
             _ => (400, None),
         }
@@ -88,6 +104,9 @@ pub(crate) fn validate_settings(c: &Settings) -> Result<()> {
             return Err("ntfy 根地址或主题无效".into());
         }
     }
+    if c.webhook_site_names && (c.webhook_format != WebhookFormat::Legacy || c.webhook.is_empty()) {
+        return Err("site names require a legacy webhook".into());
+    }
     if !c.webhook.is_empty() {
         validate(&c.webhook)?
     }
@@ -99,7 +118,13 @@ pub(crate) fn validate_settings(c: &Settings) -> Result<()> {
 pub fn configure(db: &mut Connection, c: &Settings) -> Result<()> {
     validate_settings(c)?;
     let tx = db.transaction()?;
-    tx.execute_batch("UPDATE channels SET enabled=0;DELETE FROM manual_policy;DELETE FROM preferences WHERE name='scheduled_off'")?;
+    tx.execute_batch("UPDATE channels SET enabled=0;DELETE FROM manual_policy;DELETE FROM preferences WHERE name IN ('scheduled_off','legacy_site_names')")?;
+    if c.webhook_site_names {
+        tx.execute(
+            "INSERT INTO preferences VALUES('legacy_site_names','true')",
+            [],
+        )?;
+    }
     if c.scheduled == Some(false) {
         tx.execute("INSERT INTO preferences VALUES('scheduled_off','true')", [])?;
     }
@@ -115,7 +140,17 @@ pub fn configure(db: &mut Connection, c: &Settings) -> Result<()> {
             format!("{}|{}", c.ntfy_url, c.topic),
             !c.ntfy_url.is_empty(),
         ),
-        ("webhook", c.webhook.clone(), !c.webhook.is_empty()),
+        (
+            "webhook",
+            match c.webhook_format {
+                WebhookFormat::Legacy if c.webhook_site_names => {
+                    format!("legacy-names|{}", c.webhook)
+                }
+                WebhookFormat::Legacy => format!("legacy|{}", c.webhook),
+                WebhookFormat::V2 => c.webhook.clone(),
+            },
+            !c.webhook.is_empty(),
+        ),
     ] {
         let revision = i64::from_be_bytes(Sha256::digest(target.as_bytes())[..8].try_into()?);
         tx.execute(
@@ -185,7 +220,7 @@ pub fn desktop(m: &Message, open: impl Fn() + Send + 'static) -> (u16, Option<i6
 pub fn startup(db: &mut Connection, dir: &Path) -> Result<(Option<Settings>, bool)> {
     match Settings::load(dir) {
         Ok(None) => {
-            db.execute_batch("DELETE FROM manual_policy;DELETE FROM preferences WHERE name='scheduled_off';UPDATE channels SET enabled=0; INSERT OR REPLACE INTO channels VALUES('desktop','desktop',1,1),('mobile','mock',1,1);")?;
+            db.execute_batch("DELETE FROM manual_policy;DELETE FROM preferences WHERE name IN ('scheduled_off','legacy_site_names');UPDATE channels SET enabled=0; INSERT OR REPLACE INTO channels VALUES('desktop','desktop',1,1),('mobile','mock',1,1);")?;
             Ok((None, false))
         }
         Ok(Some(config)) if configure(db, &config).is_ok() => Ok((Some(config), false)),

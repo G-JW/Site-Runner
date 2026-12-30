@@ -93,12 +93,15 @@ fn report(db: &Connection, stopped: bool) -> Result<()> {
     let p = progress(db)?;
     let attempted = p["attempted"].as_u64().unwrap_or_default() as usize;
     let done = p["done"].as_u64().unwrap_or_default() as usize;
-    crate::notify::manual_summary(
+    let names = db.prepare("SELECT c.name FROM manual_queue q JOIN jobs j ON j.id=q.job JOIN catalog c ON c.id=q.task WHERE j.generation>0 AND j.state!='done' ORDER BY q.position")?
+        .query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    crate::notify::manual_report(
         db,
         attempted,
         attempted.saturating_sub(done),
         stopped,
         runner::now(),
+        &names,
     )?;
     Ok(())
 }

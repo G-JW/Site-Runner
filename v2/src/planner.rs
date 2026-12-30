@@ -156,8 +156,17 @@ fn map_wall(tz: Tz, wall: chrono::NaiveDateTime) -> Option<DateTime<Tz>> {
 }
 
 pub fn upcoming(t: &Task, now: i64) -> Result<Vec<String>> {
-    let tz: Tz = t.zone.parse()?;
-    let cron: Cron = t.cron.parse()?;
+    preview_times(&t.zone, &t.cron, t.catch_up, now)
+}
+
+pub(crate) fn preview_times(
+    zone: &str,
+    expression: &str,
+    catch_up: bool,
+    now: i64,
+) -> Result<Vec<String>> {
+    let tz: Tz = zone.parse()?;
+    let cron: Cron = expression.parse()?;
     let mut at = DateTime::from_timestamp(now, 0)
         .ok_or("时间超出范围")?
         .with_timezone(&tz)
@@ -175,7 +184,7 @@ pub fn upcoming(t: &Task, now: i64) -> Result<Vec<String>> {
         at = next;
         let wall = next.naive_utc();
         if let Some(time) = map_wall(tz, wall) {
-            if time.timestamp() > now && (t.catch_up || time.naive_local() == wall) {
+            if time.timestamp() > now && (catch_up || time.naive_local() == wall) {
                 times.push(time.format("%Y-%m-%d %H:%M").to_string());
                 if times.len() == 3 {
                     break;

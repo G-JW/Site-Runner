@@ -1221,3 +1221,125 @@ fn expired_mobile_retry_still_creates_one_channel_incident() {
     assert_eq!(warnings[0].message.kind, "channel");
     assert_eq!(warnings[0].message.channel, "desktop");
 }
+
+#[test]
+fn site_intake_never_runs_or_leaks_the_target() {
+    use crate::agent;
+    use serde_json::json;
+    let mut db = setup();
+    let mut args = json!({"name":"site","site":{"url":"https://example.invalid/visit"},"id":"example","expected":0,"version":"checkin/v2","request":"example1","cron":""});
+    let request = |args: &serde_json::Value| json!({"name":"save_draft","arguments":args});
+    assert!(agent::serve(&mut db, &request(&args), false).unwrap()["error"].is_string());
+    agent::authorize(&db, "cli", true).unwrap();
+    let saved = agent::serve(&mut db, &request(&args), false).unwrap();
+    assert_eq!(saved["enabled"], false);
+    assert!(saved["missing"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("zone")));
+    assert!(!saved.to_string().contains("example.invalid"));
+    assert_eq!(agent::call(&mut db, &request(&args)).unwrap(), saved);
+    assert!(agent::review(&mut db, 1, "trial").is_err());
+    assert!(agent::review(&mut db, 1, "activate").is_err());
+    let state = agent::call(
+        &mut db,
+        &json!({"name":"trial_report","arguments":{"id":"example","request":"example1"}}),
+    )
+    .unwrap();
+    let local = crate::dashboard::snapshot(&db).unwrap();
+    assert_eq!(
+        local["drafts"][0]["site"]["url"],
+        "https://example.invalid/visit"
+    );
+    assert_eq!(state["target"], "site");
+    assert_eq!(state["stage"], "disabled");
+    assert_eq!(count(&db, "jobs") + count(&db, "versions"), 0);
+    args["expected"] = 1.into();
+    args["request"] = "example2".into();
+    args["cron"] = "0 9 * * *".into();
+    for bad in [
+        "http://example.invalid",
+        "https://user:secret@example.invalid",
+        "https://example.invalid/?token=test",
+        "https://example.invalid/#fragment",
+        "https://example.invalid/a\nb",
+    ] {
+        args["site"]["url"] = bad.into();
+        assert!(agent::call(&mut db, &request(&args)).is_err());
+    }
+    args["site"] =
+        json!({"url":"https://example.invalid/visit","entry":"write","zone":"Asia/Shanghai"});
+    let result = agent::call(&mut db, &request(&args)).unwrap();
+    assert_eq!(result["revision"], 2);
+    assert!(result["missing"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("statusPath")));
+    assert!(agent::review(&mut db, 2, "trial").is_err());
+    let preview = agent::preview(&db, 2, 0).unwrap();
+    assert_eq!(preview["times"][0], "1970-01-01 09:00");
+    assert_eq!(preview["times"].as_array().unwrap().len(), 3);
+    assert_eq!(preview["changed"], json!(["entry", "zone", "cron"]));
+    assert_eq!(preview["executable"], false);
+    assert!(!preview.to_string().contains("example.invalid"));
+    assert!(agent::preview(&db, 1, 0).is_err());
+    assert_eq!(count(&db, "jobs") + count(&db, "versions"), 0);
+    args["site"]["token"] = "secret".into();
+    assert!(agent::call(&mut db, &json!({"name":"validate","arguments":args})).is_err());
+}
+
+#[test]
+fn legacy_webhook_preserves_batch_and_event_time() {
+    use crate::{channels, notify};
+    for include_names in [false, true] {
+        let mut db = setup();
+        let mut config: channels::Settings = serde_json::from_value(serde_json::json!({
+        "webhook":"https://example.invalid/notify","webhook_manual":"all","webhook_format":"legacy"
+    }))
+    .unwrap();
+        config.webhook_site_names = include_names;
+        channels::configure(&mut db, &config).unwrap();
+        notify::manual_report(&db, 3, 1, false, 12, &["站点甲".to_owned()]).unwrap();
+        let sites = if include_names {
+            vec!["站点甲"]
+        } else {
+            vec![]
+        };
+        let job = notify::take(&mut db, 20).unwrap().pop().unwrap();
+        let m = &job.message;
+        let body = serde_json::to_value(m).unwrap();
+        assert_eq!(body.as_object().unwrap().len(), 6);
+        assert!(!body.to_string().contains("站点甲"));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        config.webhook = format!("http://{}/notify", listener.local_addr().unwrap());
+        let receive = std::thread::spawn(move || {
+            use std::io::{BufRead, BufReader, Read, Write};
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut len = 0;
+            for line in reader.by_ref().lines() {
+                let line = line.unwrap();
+                if line.is_empty() {
+                    break;
+                }
+                if let Some(size) = line.to_lowercase().strip_prefix("content-length: ") {
+                    len = size.parse().unwrap();
+                }
+            }
+            let mut bytes = vec![0; len];
+            reader.read_exact(&mut bytes).unwrap();
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+                .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+        });
+        assert_eq!(config.mobile(m).0, 204);
+        assert_eq!(
+            receive.join().unwrap(),
+            serde_json::json!({
+                "title":m.title,"body":m.body,"level":"alert","timestamp":"1970-01-01T00:00:12.000Z",
+                "batch":{"total":3,"success":2,"failed":1,"failedSites":sites}
+            })
+        );
+    }
+}

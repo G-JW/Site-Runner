@@ -102,8 +102,16 @@ pub fn snapshot(db: &Connection) -> Result<Value> {
     } else {
         json!([])
     };
-    let drafts=rows(db,"SELECT json_group_array(json_object('row',rowid,'name',id,'revision',revision,'stage',stage,'cron',json_extract(body,'$.cron'),'target',json_extract(body,'$.name'))) FROM drafts d WHERE revision=(SELECT max(revision) FROM drafts WHERE id=d.id) OR stage='active'")?;
+    let mut drafts=rows(db,"SELECT json_group_array(json_object('row',rowid,'name',id,'revision',revision,'stage',stage,'cron',json_extract(body,'$.cron'),'target',json_extract(body,'$.name'),'site',json_extract(body,'$.site'))) FROM drafts d WHERE revision=(SELECT max(revision) FROM drafts WHERE id=d.id) OR stage='active'")?;
 
+    if let Some(items) = drafts.as_array_mut() {
+        for item in items.iter_mut().filter(|d| d["target"] == "site") {
+            item["missing"] = match crate::intake::inspect(&item["site"]) {
+                Ok(fields) => json!(fields),
+                Err(_) => json!(["url"]),
+            };
+        }
+    }
     let audit=rows(db,"SELECT json_group_array(json_object('at',at,'client',client,'op',operation,'allowed',allowed)) FROM (SELECT * FROM access_log ORDER BY rowid DESC LIMIT 20)")?;
     let permissions = rows(
         db,

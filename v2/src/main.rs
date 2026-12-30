@@ -64,6 +64,7 @@ enum Request {
     Quit,
 }
 struct Core {
+    scratch: Mutex<[Value; 2]>,
     tx: Sender<Request>,
     recorder: site_runner_lab::runner::Recorder,
     batch: Mutex<Batch>,
@@ -138,6 +139,24 @@ fn rendered(app: AppHandle, done: i64, english: bool) {
     let s = app.state::<Core>().status.lock().unwrap().clone();
     if s["days"][s["today"].as_str().unwrap_or("")]["done"] == done {
         app.state::<Core>().rendered.store(true, Ordering::SeqCst);
+    }
+}
+#[tauri::command]
+fn scratch(app: AppHandle, slot: String, value: Option<Value>) -> Result<Value, String> {
+    // Process lifetime only. Never include editor contents in status events or logs.
+    let core = app.state::<Core>();
+    let mut slots = core.scratch.lock().map_err(|_| "draft unavailable")?;
+    let current = match slot.as_str() {
+        "template" => &mut slots[0],
+        "intake" => &mut slots[1],
+        _ => return Err("invalid editor".into()),
+    };
+    match value {
+        None => Ok(current.clone()),
+        Some(v) => {
+            *current = if v == false { Value::Null } else { v };
+            Ok(Value::Null)
+        }
     }
 }
 #[tauri::command]
@@ -654,6 +673,7 @@ fn main() {
             day_jobs,
             templates,
             recording_state,
+            scratch,
             record_lab
         ])
         .setup(move |app| {
@@ -698,6 +718,7 @@ fn main() {
                 status: Mutex::new(snapshot(&db)?),
                 rendered: AtomicBool::new(false),
                 recorder: Default::default(),
+                scratch: Default::default(),
                 batch: Mutex::new(Batch::default()),
                 senders: Mutex::new(Vec::new()),
             });

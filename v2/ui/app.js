@@ -594,6 +594,52 @@ async function refresh() {
   el("drafts").replaceChildren();
   if (!data.drafts.length) make(el("drafts"), "p", tr("暂无本地草稿"));
   for (const d of data.drafts) {
+    if (d.target === "site") {
+      const item = make(
+        el("drafts"),
+        "div",
+        d.name + " · v" + d.revision + " · " + tr("已停用"),
+        "line",
+      );
+      make(item, "p", d.site?.url || "");
+      make(
+        item,
+        "small",
+        d.missing?.length
+          ? tr("待补充") +
+              " · " +
+              d.missing.map((k) => tr(intakeLabels[k])).join("、")
+          : tr("资料已填写，尚未验证"),
+      );
+      button(item, tr("编辑站点资料"), () => editIntake(d));
+      if (d.revision > 1 || (d.cron && d.site?.zone)) {
+        const note = make(item, "small", "");
+        button(item, tr("查看变更与计划"), async () => {
+          try {
+            const r = await invoke("preview_agent", { row: d.row });
+            const fields = r.changed.map((key) =>
+              key === "cron" ? "Cron" : tr(intakeLabels[key]),
+            );
+            note.textContent = [
+              d.revision > 1 &&
+                (fields.length
+                  ? tr("相较上一版已修改") +
+                    " · " +
+                    fields.join(english ? ", " : "、")
+                  : tr("与上一版相同")),
+              tr("仅预览，不会执行"),
+              r.zone,
+              ...(r.times.length ? r.times : [tr("无自动触发时间")]),
+            ]
+              .filter(Boolean)
+              .join(" · ");
+          } catch (err) {
+            note.textContent = String(err);
+          }
+        });
+      }
+      continue;
+    }
     const item = make(
       el("drafts"),
       "div",
@@ -1103,6 +1149,23 @@ for (const [field, label] of Object.entries(fields)) {
 let templates = [],
   editingId = "",
   importFile;
+function remember(slot, value) {
+  return invoke("scratch", { slot, value }).catch(() => {
+    el(slot + "Error").textContent = english
+      ? "Could not keep unsaved changes in memory."
+      : "未能在内存中保留修改，请先保存再关闭窗口。";
+  });
+}
+function keepTemplate() {
+  if (!el("templateEditor").open) return;
+  remember("template", {
+    item: templateValue(),
+    flow: el("flowDialog").open ? visual : null,
+  });
+}
+el("templateForm").addEventListener("input", (e) => {
+  if (e.target !== el("source")) keepTemplate();
+});
 function openTemplate(item = {}) {
   editingId = item.id || "";
   for (const field of Object.keys(fields))
@@ -1115,6 +1178,7 @@ function openTemplate(item = {}) {
   el("templateEditor").showModal();
 }
 el("source").oninput = () => {
+  keepTemplate();
   const value = el("source").value.trim();
   el("sourceNote").textContent = !value
     ? tr("仅访问不会证明签到成功。")
@@ -1187,10 +1251,21 @@ el("library").onclick = async () => {
   el("templates").showModal();
   try {
     await reloadTemplates();
+    const saved = await invoke("scratch", { slot: "template" });
     const state = await invoke("recording_state");
-    if (state?.draft && el("templates").open && !el("templateEditor").open) {
-      openTemplate(state.draft);
-      ownsSession = true;
+    if (
+      (saved?.item || state?.draft) &&
+      el("templates").open &&
+      !el("templateEditor").open
+    ) {
+      openTemplate(saved?.item ?? state.draft);
+      if (saved?.flow && window.legacyFlow) {
+        el("flowMode").click();
+        visual = saved.flow;
+        el("flowMessage").value = visual.message;
+        renderSteps();
+      }
+      ownsSession = !!state?.draft;
       await syncRecording();
     }
   } catch (e) {
@@ -1321,6 +1396,8 @@ function disposeEditor() {
   el("codeMode").textContent = tr("打开代码编辑器");
 }
 el("templateEditor").onclose = () => {
+  if (el("templateEditor").open) return;
+  remember("template", false);
   resetRecording();
   disposeEditor();
 };
@@ -1446,6 +1523,7 @@ el("installBrowser").onclick = () => {
 
 let visual, originalSource;
 function previewFlow() {
+  if (el("flowDialog").open) keepTemplate();
   const { compileFlow, validateFlow } = window.legacyFlow;
   el("flowError").textContent = "";
   try {
@@ -1561,6 +1639,7 @@ el("applyFlow").onclick = () => {
 el("flowDialog").onclose = () => {
   if (el("flowDialog").open) return;
   originalSource = visual = null;
+  keepTemplate();
   el("steps").replaceChildren();
   el("flowPreview").textContent = el("flowMessage").value = "";
 };
@@ -1628,5 +1707,116 @@ el("generateGuide").onclick = async () => {
     }
   } catch {
     output.textContent = tr("请检查时间和目标或确认已安装命令行工具");
+  }
+};
+
+const intakeLabels = {
+  url: "公开网址",
+  entry: "打开页面",
+  zone: "重置时区",
+  profile: "档案别名",
+  statusPath: "独立核对路径",
+  accountCheck: "账号匹配办法",
+  loggedIn: "已登录标志",
+  loginRequired: "未登录标志",
+  challenge: "人工验证标志",
+  available: "可签到标志",
+  doneToday: "今日已签标志",
+  button: "按钮名称",
+  success: "提交成功标志",
+  rejected: "明确拒绝标志",
+};
+const intakeForm = el("intakeForm");
+for (const [key, label] of Object.entries(intakeLabels)) {
+  if (["url", "entry"].includes(key)) continue;
+  const field = make(
+    make(
+      el(
+        ["zone", "profile", "statusPath"].includes(key)
+          ? "siteBasics"
+          : "siteSignals",
+      ),
+      "label",
+      tr(label),
+    ),
+    "input",
+    "",
+  );
+  field.name = key;
+  field.maxLength = 160;
+  if (key === "zone") field.placeholder = "Asia/Shanghai";
+  if (key === "statusPath") field.placeholder = "/status";
+}
+let intakeRevision = 0;
+intakeForm.oninput = () =>
+  remember("intake", {
+    name: el("intakeId").value,
+    revision: intakeRevision,
+    cron: el("intakeCron").value,
+    site: Object.fromEntries(new FormData(intakeForm)),
+  });
+el("intake").onclose = () => {
+  if (!el("intake").open) remember("intake", false);
+};
+async function editIntake(d) {
+  const saved = await invoke("scratch", { slot: "intake" });
+  if (saved?.site) d = saved;
+  intakeForm.reset();
+  intakeRevision = d?.revision || 0;
+  el("intakeId").value = d?.name ?? "site-" + crypto.randomUUID().slice(0, 8);
+  el("intakeId").readOnly = !!intakeRevision;
+  el("intakeCron").value = d?.cron || "";
+  for (const [key, val] of Object.entries(d?.site || {}))
+    if (Object.hasOwn(intakeLabels, key))
+      intakeForm.elements.namedItem(key).value = val;
+  el("intakeError").textContent = saved?.site
+    ? english
+      ? "Restored unsaved site details. Save or cancel before editing another site."
+      : "已恢复未保存的站点资料。请保存或取消后再编辑其他站点。"
+    : "";
+  el("intake").showModal();
+}
+el("newSiteDraft").onclick = () => editIntake();
+el("closeIntake").onclick = () => el("intake").close();
+intakeForm.onsubmit = async (e) => {
+  e.preventDefault();
+  const site = Object.fromEntries(
+    [...new FormData(intakeForm)]
+      .map(([key, val]) => [key, val.trim()])
+      .filter(([, val]) => val),
+  );
+  const submit = intakeForm.querySelector(".primary");
+  submit.disabled = true;
+  try {
+    await change("site_draft", {
+      version: "checkin/v2",
+      name: "site",
+      id: el("intakeId").value,
+      expected: intakeRevision,
+      request: crypto.randomUUID(),
+      cron: el("intakeCron").value.trim(),
+      site,
+    });
+    el("intake").close();
+  } catch (error) {
+    const message = String(error);
+    const hints = {
+      "invalid entry URL": "请填写完整的 HTTPS 网址。",
+      "invalid time zone": "请使用有效时区，例如 Asia/Shanghai。",
+      "use a public HTTPS URL without credentials, query or fragment":
+        "请使用不含凭据、查询参数和片段的公开 HTTPS 网址。",
+      "status path must be distinct and same origin":
+        "状态路径应以单个 / 开头，与入口同源且不同，不能包含查询参数或片段。",
+      "invalid contract": "请检查标识和五段式 Cron。",
+      "cannot switch draft kind": "该标识已用于模拟任务，请更换标识。",
+    };
+    el("intakeError").textContent = english
+      ? message
+      : (hints[message] ??
+        (message.includes("revision conflict")
+          ? "资料已有新版本，请重新打开后编辑。"
+          : message));
+  } finally {
+    submit.disabled = false;
   }
 };

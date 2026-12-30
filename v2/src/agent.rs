@@ -11,6 +11,8 @@ struct Draft {
     request: String,
     name: String,
     cron: String,
+    #[serde(default)]
+    site: Option<Value>,
 }
 fn identifier(s: &str) -> bool {
     !s.is_empty()
@@ -21,7 +23,11 @@ fn identifier(s: &str) -> bool {
 pub fn call(db: &mut Connection, request: &Value) -> Result<Value> {
     let args = &request["arguments"];
     match request["name"].as_str() {
-        Some("contract") => Ok(serde_json::from_str(include_str!("../contract.json"))?),
+        Some("contract") => {
+            let mut contract: Value = serde_json::from_str(include_str!("../contract.json"))?;
+            contract["siteIntake"] = json!({"name":"site","scope":"offline-only","executable":false,"schema":crate::intake::schema()});
+            Ok(contract)
+        }
         Some("trial_report") => {
             let key = args["request"]
                 .as_str()
@@ -31,7 +37,7 @@ pub fn call(db: &mut Connection, request: &Value) -> Result<Value> {
                 .as_str()
                 .filter(|s| identifier(s))
                 .ok_or("missing id")?;
-            let raw:String=db.query_row("SELECT json_object('revision',d.revision,'stage',d.stage,'result',j.code,'state',j.state,'writes',(SELECT sum(writes) FROM attempts WHERE job=j.id),'target','loopback')
+            let raw:String=db.query_row("SELECT json_object('revision',d.revision,'stage',d.stage,'result',j.code,'state',j.state,'writes',(SELECT sum(writes) FROM attempts WHERE job=j.id),'target',CASE WHEN json_extract(d.body,'$.name')='site' THEN 'site' ELSE 'loopback' END)
              FROM drafts d LEFT JOIN jobs j ON j.task='trial-'||d.rowid AND json_extract(j.spec,'$.source')='trial'
              WHERE d.request=? AND d.id=? ORDER BY j.id DESC LIMIT 1",params![key,id],|r|r.get(0)).optional()?.ok_or("draft unavailable")?;
             Ok(serde_json::from_str(&raw)?)
@@ -41,15 +47,23 @@ pub fn call(db: &mut Connection, request: &Value) -> Result<Value> {
             if !identifier(&d.id)
                 || !identifier(&d.request)
                 || d.version != "checkin/v2"
-                || !matches!(d.name.as_str(), "ready" | "login" | "done")
+                || !matches!(d.name.as_str(), "ready" | "login" | "done" | "site")
+                || (d.name == "site") != d.site.is_some()
                 || d.expected < 0
                 || d.cron.len() > 64
-                || d.cron.split_whitespace().count() != 5
-                || d.cron.parse::<croner::Cron>().is_err()
+                || (!(d.name == "site" && d.cron.is_empty())
+                    && (d.cron.split_whitespace().count() != 5
+                        || d.cron.parse::<croner::Cron>().is_err()))
             {
                 return Err("invalid contract".into());
             }
+            let gaps = d.site.as_ref().map(crate::intake::inspect).transpose()?;
             if request["name"] == "validate" {
+                if let Some(missing) = gaps {
+                    return Ok(
+                        json!({"valid":true,"target":"site","missing":missing,"enabled":false,"executable":false}),
+                    );
+                }
                 return Ok(json!({"valid":true,"target":"loopback","enabled":false}));
             }
             let tx = db.transaction()?;
@@ -71,6 +85,12 @@ pub fn call(db: &mut Connection, request: &Value) -> Result<Value> {
                     [&d.id],
                     |r| r.get(0),
                 )?;
+                if revision > 0 {
+                    let was_site:bool=tx.query_row("SELECT json_extract(body,'$.name')='site' FROM drafts WHERE id=? AND revision=?",params![d.id,revision],|r|r.get(0))?;
+                    if was_site != d.site.is_some() {
+                        return Err("cannot switch draft kind".into());
+                    }
+                }
                 if revision != d.expected {
                     return Err(format!("revision conflict, current={revision}").into());
                 }
@@ -80,7 +100,12 @@ pub fn call(db: &mut Connection, request: &Value) -> Result<Value> {
                 )?;
             }
             tx.commit()?;
-            Ok(json!({"id":d.id,"revision":d.expected+1,"enabled":false}))
+            let mut reply = json!({"id":d.id,"revision":d.expected+1,"enabled":false});
+            if let Some(missing) = gaps {
+                reply["missing"] = json!(missing);
+                reply["executable"] = json!(false);
+            }
+            Ok(reply)
         }
         _ => Err("permission denied".into()),
     }
@@ -96,8 +121,9 @@ pub fn dispatch(db: &mut Connection, req: &Value, mcp: bool) -> Option<Value> {
         }
         Some("ping") => json!({}),
         Some("tools/list") => {
-            let schema = json!({"type":"object","properties":{"version":{"const":"checkin/v2"},"id":{"type":"string"},"request":{"type":"string"},"name":{"enum":["done","ready","login"]},"expected":{"type":"integer","minimum":0},"cron":{"type":"string"}},"required":["version","id","request","name","expected","cron"],"additionalProperties":false});
-            json!({"tools":[{"name":"contract","description":"Read restricted actions","inputSchema":{"type":"object"}},{"name":"trial_report","description":"Read the latest local trial by draft and request ID","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"request":{"type":"string"}},"required":["id","request"],"additionalProperties":false}},{"name":"validate","description":"Validate local simulation only","inputSchema":schema},{"name":"save_draft","description":"Save a disabled local simulation draft","inputSchema":schema}]})
+            let mut schema = json!({"type":"object","properties":{"version":{"const":"checkin/v2"},"id":{"type":"string"},"request":{"type":"string"},"name":{"enum":["done","ready","login","site"]},"expected":{"type":"integer","minimum":0},"cron":{"type":"string"}},"required":["version","id","request","name","expected","cron"],"additionalProperties":false});
+            schema["properties"]["site"] = crate::intake::schema();
+            json!({"tools":[{"name":"contract","description":"Read restricted actions","inputSchema":{"type":"object"}},{"name":"trial_report","description":"Read the latest local trial by draft and request ID","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"request":{"type":"string"}},"required":["id","request"],"additionalProperties":false}},{"name":"validate","description":"Validate a simulation or offline site description","inputSchema":schema},{"name":"save_draft","description":"Save a disabled simulation or non-executable site description","inputSchema":schema}]})
         }
         Some("tools/call") => match call(db, &req["params"]) {
             Ok(v) => json!({"content":[{"type":"text","text":v.to_string()}]}),
@@ -116,6 +142,9 @@ fn review_task(db: &Connection, row: i64) -> Result<(crate::engine::Task, String
     use crate::engine;
     let (body,stage):(String,String)=db.query_row("SELECT body,stage FROM drafts d WHERE rowid=? AND (stage='active' OR revision=(SELECT max(revision) FROM drafts WHERE id=d.id))",[row],|r|Ok((r.get(0)?,r.get(1)?)))?;
     let d: Draft = serde_json::from_str(&body)?;
+    if d.site.is_some() || d.name == "site" {
+        return Err("站点资料仅供离线审核，尚不可运行".into());
+    }
     let mut t = engine::Task::demo(&d.name, &d.name);
     t.id = format!("draft-{}", d.id);
     t.cron = d.cron.clone();
@@ -128,6 +157,41 @@ fn review_task(db: &Connection, row: i64) -> Result<(crate::engine::Task, String
 }
 pub fn preview(db: &Connection, row: i64, now: i64) -> Result<Value> {
     let tx = db.unchecked_transaction()?;
+    // Compare metadata only. Do not construct a Task for an unapproved URL.
+    let pair: Option<(String, Option<String>)> = tx
+        .query_row(
+            "SELECT d.body, p.body FROM drafts d LEFT JOIN drafts p
+         ON p.id=d.id AND p.revision=d.revision-1
+         WHERE d.rowid=? AND json_extract(d.body,'$.name')='site'
+         AND d.revision=(SELECT max(revision) FROM drafts WHERE id=d.id)",
+            [row],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((raw, prior)) = pair {
+        let d: Draft = serde_json::from_str(&raw)?;
+        let site = d.site.ok_or("missing site")?;
+        crate::intake::inspect(&site)?;
+        let zone = site["zone"].as_str().unwrap_or("");
+        let times = if zone.is_empty() || d.cron.is_empty() {
+            vec![]
+        } else {
+            crate::planner::preview_times(zone, &d.cron, false, now)?
+        };
+        let mut changed = Vec::new();
+        if let Some(body) = prior {
+            let previous: Value = serde_json::from_str(&body)?;
+            for key in crate::intake::FIELDS {
+                if site[key] != previous["site"][key] {
+                    changed.push(key);
+                }
+            }
+            if previous["cron"] != d.cron {
+                changed.push("cron");
+            }
+        }
+        return Ok(json!({"zone":zone,"times":times,"changed":changed,"executable":false}));
+    }
     let (mut t, stage, _) = review_task(&tx, row)?;
     if stage == "active" {
         let spec: String = tx.query_row(

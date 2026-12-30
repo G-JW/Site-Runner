@@ -4,6 +4,7 @@ pub mod channels;
 pub mod dashboard;
 pub mod engine;
 pub mod history;
+pub mod intake;
 pub mod ledger;
 pub mod mailbox;
 pub mod manual;

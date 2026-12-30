@@ -56,6 +56,27 @@ test("CLI and MCP share disabled drafts; cannot execute or publish", (t) => {
     msg(4, { name: "publish" }),
     msg(5, { ...save, arguments: { ...draft, script: "anything" } }),
   );
+  const site = {
+    ...draft,
+    id: "web",
+    name: "site",
+    request: "web1",
+    site: { url: "https://example.invalid/public" },
+    cron: "",
+  };
+  const [web] = call("mcp", msg(7, { name: "save_draft", arguments: site }));
+  const raw = web.result.content[0].text;
+  assert.doesNotMatch(raw, /example.invalid/);
+  const result = JSON.parse(raw);
+  assert.equal(result.enabled, false);
+  assert.equal(result.executable, false);
+  assert.ok(result.missing.includes("zone"));
+  const [validated] = call("cli", {
+    name: "validate",
+    arguments: { ...site, site: { ...site.site, zone: "Asia/Shanghai" } },
+  });
+  assert.equal(validated.valid, true);
+  assert.ok(!validated.missing.includes("zone"));
   const [summary] = call("mcp", msg(6, report));
   assert.deepEqual(JSON.parse(summary.result.content[0].text), {
     revision: 1,

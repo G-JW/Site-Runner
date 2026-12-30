@@ -261,8 +261,13 @@ fn oneshot() -> engine::Result<i32> {
         _ => sites.retain(|s| s.enabled),
     }
     let mut results = vec![];
+    let mut names = Vec::new();
     for site in sites {
-        results.push(catalog::manual(&mut db, &site, headed.unwrap_or(false))?)
+        let result = catalog::manual(&mut db, &site, headed.unwrap_or(false))?;
+        if result["status"] == "failed" {
+            names.push(site.name);
+        }
+        results.push(result);
     }
     let failed = results.iter().filter(|v| v["status"] == "failed").count();
     let mut notifications = Vec::new();
@@ -274,7 +279,7 @@ fn oneshot() -> engine::Result<i32> {
         }
         if let Some(config) = settings {
             if let Some(id) =
-                notify::manual_summary(&db, results.len(), failed, false, runner::now())?
+                notify::manual_report(&db, results.len(), failed, false, runner::now(), &names)?
             {
                 notifications = notify::send_manual(&mut db, &config, id)?;
             }
