@@ -215,7 +215,14 @@ pub fn edit(db: &mut Connection, op: &str, v: &Value) -> Result<()> {
             .into_iter()
             .find(|s| s.id == v["id"])
             .ok_or("找不到任务")?;
-        manual(db, &s, false)?;
+        let result = manual(db, &s, false)?;
+        crate::notify::manual_summary(
+            db,
+            1,
+            usize::from(result["status"] != "success"),
+            false,
+            runner::now(),
+        )?;
         return Ok(());
     }
     let tx = db.transaction()?;

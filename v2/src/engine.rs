@@ -110,7 +110,7 @@ fn event(
     )? == 1
     {
         let eid = tx.last_insert_rowid();
-        tx.execute("INSERT INTO deliveries(event,channel,revision) SELECT ?,id,revision FROM channels WHERE enabled AND (kind!='desktop' OR ?='alert')",params![eid,kind])?;
+        tx.execute("INSERT INTO deliveries(event,channel,revision) SELECT ?,id,revision FROM channels WHERE enabled AND (kind!='desktop' OR ?='alert') AND NOT EXISTS(SELECT 1 FROM preferences WHERE name='scheduled_off')",params![eid,kind])?;
     }
     Ok(())
 }

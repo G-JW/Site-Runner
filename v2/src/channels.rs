@@ -11,6 +11,9 @@ use url::Url;
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub desktop: bool,
+    pub scheduled: Option<bool>,
+    pub ntfy_manual: Option<String>,
+    pub webhook_manual: Option<String>,
     pub ntfy_url: String,
     pub topic: String,
     pub token: String,
@@ -67,6 +70,11 @@ fn validate(s: &str) -> Result<()> {
     Ok(())
 }
 pub(crate) fn validate_settings(c: &Settings) -> Result<()> {
+    for policy in [&c.ntfy_manual, &c.webhook_manual].into_iter().flatten() {
+        if !matches!(policy.as_str(), "normal" | "alert" | "all") {
+            return Err("invalid manual policy".into());
+        }
+    }
     if !c.ntfy_url.is_empty() {
         validate(&c.ntfy_url)?;
         if c.ntfy_url.contains('?')
@@ -91,7 +99,15 @@ pub(crate) fn validate_settings(c: &Settings) -> Result<()> {
 pub fn configure(db: &mut Connection, c: &Settings) -> Result<()> {
     validate_settings(c)?;
     let tx = db.transaction()?;
-    tx.execute("UPDATE channels SET enabled=0", [])?;
+    tx.execute_batch("UPDATE channels SET enabled=0;DELETE FROM manual_policy;DELETE FROM preferences WHERE name='scheduled_off'")?;
+    if c.scheduled == Some(false) {
+        tx.execute("INSERT INTO preferences VALUES('scheduled_off','true')", [])?;
+    }
+    for (id, policy) in [("ntfy", &c.ntfy_manual), ("webhook", &c.webhook_manual)] {
+        if let Some(policy) = policy {
+            tx.execute("INSERT INTO manual_policy VALUES(?,?)", params![id, policy])?;
+        }
+    }
     for (id, target, on) in [
         ("desktop", "desktop".to_string(), c.desktop),
         (
@@ -169,7 +185,7 @@ pub fn desktop(m: &Message, open: impl Fn() + Send + 'static) -> (u16, Option<i6
 pub fn startup(db: &mut Connection, dir: &Path) -> Result<(Option<Settings>, bool)> {
     match Settings::load(dir) {
         Ok(None) => {
-            db.execute_batch("UPDATE channels SET enabled=0; INSERT OR REPLACE INTO channels VALUES('desktop','desktop',1,1),('mobile','mock',1,1);")?;
+            db.execute_batch("DELETE FROM manual_policy;DELETE FROM preferences WHERE name='scheduled_off';UPDATE channels SET enabled=0; INSERT OR REPLACE INTO channels VALUES('desktop','desktop',1,1),('mobile','mock',1,1);")?;
             Ok((None, false))
         }
         Ok(Some(config)) if configure(db, &config).is_ok() => Ok((Some(config), false)),

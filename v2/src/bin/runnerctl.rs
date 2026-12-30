@@ -248,9 +248,24 @@ fn oneshot() -> engine::Result<i32> {
         results.push(catalog::manual(&mut db, &site, headed.unwrap_or(false))?)
     }
     let failed = results.iter().filter(|v| v["status"] == "failed").count();
+    let mut notifications = Vec::new();
+    if !results.is_empty() {
+        use site_runner_lab::{channels, notify};
+        let (settings, paused) = channels::startup(&mut db, &root)?;
+        if paused {
+            notifications.push(json!({"error":"configuration unavailable"}));
+        }
+        if let Some(config) = settings {
+            if let Some(id) =
+                notify::manual_summary(&db, results.len(), failed, false, runner::now())?
+            {
+                notifications = notify::send_manual(&mut db, &config, id)?;
+            }
+        }
+    }
     println!(
         "{}",
-        json!({"total":results.len(),"failed":failed,"success":results.len()-failed,"results":results,"notifications":[],"stopped":false})
+        json!({"total":results.len(),"failed":failed,"success":results.len()-failed,"results":results,"notifications":notifications,"stopped":false})
     );
     Ok(i32::from(failed > 0))
 }

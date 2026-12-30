@@ -119,6 +119,11 @@ fn status(app: AppHandle) -> Value {
     s["route"] = json!(core.route.lock().unwrap().take());
     s["version"] = json!(site_runner_lab::update::VERSION);
     s["simulation"] = json!(core.settings.is_none() && !core.paused_channels);
+    if let Some(settings) = &core.settings {
+        s["scheduledNotifications"] = json!(settings.scheduled != Some(false));
+        s["manualPolicies"] =
+            json!({"ntfy":settings.ntfy_manual,"webhook":settings.webhook_manual});
+    }
     if core.paused_channels {
         s["error"]=json!("通知已暂停。请检查 channels.private.json 的权限、格式和 HTTPS 地址后重启。任务仍会运行。");
         s["routes"] = json!([]);

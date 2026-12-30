@@ -509,6 +509,20 @@ async function refresh() {
   el("routeInfo").textContent = live
     ? tr("已启用渠道 · ") + (data.routes.join("、") || tr("无"))
     : tr("仅记录模拟消息。未连接真实渠道。");
+  if (live && data.manualPolicies) {
+    const manual = Object.entries(data.manualPolicies)
+      .filter(([name, policy]) => policy && data.routes.includes(name))
+      .map(([name, policy]) => name + " (" + policy + ")");
+    el("routeInfo").textContent +=
+      " · " +
+      (data.scheduledNotifications
+        ? tr("计划通知已启用")
+        : tr("计划通知已关闭")) +
+      " · " +
+      tr("手动批次通知") +
+      " " +
+      (manual.join("、") || tr("无"));
+  }
   el("testRoutes").replaceChildren();
   for (const channel of data.routes || []) {
     button(

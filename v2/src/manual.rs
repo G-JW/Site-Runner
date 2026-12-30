@@ -15,7 +15,14 @@ pub fn busy(db: &Connection) -> Result<bool> {
     )?)
 }
 pub fn cancel(db: &Connection) -> Result<()> {
-    db.execute("UPDATE manual_queue SET cancelled=1 WHERE job IS NULL", [])?;
+    let changed = db.execute(
+        "UPDATE manual_queue SET cancelled=1 WHERE job IS NULL AND cancelled=0",
+        [],
+    )?;
+    // Crash recovery only cancels outstanding selections, never emits a new batch.
+    if changed > 0 && db.is_autocommit() {
+        report(db, true)?;
+    }
     Ok(())
 }
 pub fn start(db: &mut Connection, input: &Value) -> Result<()> {
@@ -75,6 +82,23 @@ pub fn progress(db: &Connection) -> Result<Value> {
 pub fn run_next(db: &mut Connection, batch: &mut runner::Batch) -> Result<()> {
     if let Some(id) = next(db, runner::now())? {
         batch.run(db, id, false, false)?;
+        if !busy(db)? {
+            report(db, false)?;
+        }
     }
+    Ok(())
+}
+
+fn report(db: &Connection, stopped: bool) -> Result<()> {
+    let p = progress(db)?;
+    let attempted = p["attempted"].as_u64().unwrap_or_default() as usize;
+    let done = p["done"].as_u64().unwrap_or_default() as usize;
+    crate::notify::manual_summary(
+        db,
+        attempted,
+        attempted.saturating_sub(done),
+        stopped,
+        runner::now(),
+    )?;
     Ok(())
 }

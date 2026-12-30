@@ -1,4 +1,7 @@
 window.englishLabels = {
+  计划通知已启用: "Scheduled notifications on",
+  计划通知已关闭: "Scheduled notifications off",
+  手动批次通知: "Manual batch notifications",
   放弃本次录制: "Discard recording",
   录制未生成可用操作: "No usable actions recorded",
   系统自动化向导: "System scheduler guide",

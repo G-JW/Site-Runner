@@ -410,6 +410,7 @@ fn channel_config_never_backfills_or_leaks() {
         topic: "fixture".into(),
         webhook: String::new(),
         token: "SENSITIVE".into(),
+        ..Default::default()
     };
     configure(&mut db, &config).unwrap();
     let id = add(&mut db, "one", "a", 0);
@@ -885,6 +886,9 @@ fn manual_batch_stops_after_current_and_never_replays_queued_work() {
     assert!(manual::start(&mut db, &json!({"ids":["ready","ready"]})).is_err());
     assert_eq!(manual::progress(&db).unwrap(), summary);
     manual::start(&mut db, &selection).unwrap();
+    let id = manual::next(&mut db, 16).unwrap().unwrap();
+    let l = claim(&mut db, id, 16).unwrap().unwrap();
+    finish(&mut db, &l, 16, "LOGIN_REQUIRED").unwrap();
     recover(&mut db, 17).unwrap();
     assert!(!manual::busy(&db).unwrap());
 }
@@ -1161,4 +1165,59 @@ fn login_repair_isolated_by_browser_but_action_key_shared() {
     crate::dashboard::repair(&mut db, ids[0]).unwrap();
     assert_eq!(summary(&db, &today).unwrap()["pending"], 1);
     assert_eq!(count(&db, "deliveries"), 5);
+}
+
+#[test]
+fn optional_manual_policies_do_not_change_daily_rules() {
+    use crate::{channels, notify};
+    let mut db = setup();
+    let mut c:channels::Settings=serde_json::from_value(serde_json::json!({"ntfy_url":"https://example.invalid","topic":"lab","webhook":"https://example.invalid/mock","ntfy_manual":"normal","webhook_manual":"alert"})).unwrap();
+    channels::configure(&mut db, &c).unwrap();
+    assert!(notify::manual_summary(&db, 0, 0, false, 10)
+        .unwrap()
+        .is_none());
+    let first = notify::manual_summary(&db, 2, 0, false, 11)
+        .unwrap()
+        .unwrap();
+    let second = notify::manual_summary(&db, 2, 1, false, 12)
+        .unwrap()
+        .unwrap();
+    let id = add(&mut db, "one", "A", 10);
+    let l = claim(&mut db, id, 13).unwrap().unwrap();
+    finish(&mut db, &l, 14, "ALREADY_DONE").unwrap();
+    let mut deliveries = vec![];
+    notify::drain(&mut db, 15, |m| {
+        deliveries.push((m.id, m.channel.clone()));
+        (200, None)
+    })
+    .unwrap();
+    assert!(deliveries.contains(&(first, "ntfy".into())));
+    assert!(deliveries.contains(&(second, "webhook".into())));
+    assert_eq!(deliveries.len(), 4);
+    c.ntfy_manual = Some("all".into());
+    c.scheduled = Some(false);
+    channels::configure(&mut db, &c).unwrap();
+    notify::manual_summary(&db, 2, 0, true, 16).unwrap();
+    let id = add(&mut db, "two", "B", 16);
+    let l = claim(&mut db, id, 16).unwrap().unwrap();
+    finish(&mut db, &l, 17, "LOGIN_REQUIRED").unwrap();
+    let jobs = notify::take(&mut db, 18).unwrap();
+    assert_eq!(jobs.len(), 2);
+    assert!(jobs
+        .iter()
+        .all(|j| j.message.kind == "manual" && j.message.title.contains("有问题")));
+}
+#[test]
+fn expired_mobile_retry_still_creates_one_channel_incident() {
+    use crate::notify::*;
+    let mut db = setup();
+    for _ in 0..2 {
+        enqueue_test(&db, "mobile", 10).unwrap();
+    }
+    drain(&mut db, 11, |_| (503, None)).unwrap();
+    assert!(take(&mut db, 86411).unwrap().is_empty());
+    let warnings = take(&mut db, 86412).unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].message.kind, "channel");
+    assert_eq!(warnings[0].message.channel, "desktop");
 }

@@ -78,6 +78,24 @@ pub fn message(
             ),
             body,
         )
+    } else if kind == "manual" {
+        let prefix = if code == "normal" {
+            "【已完成】"
+        } else {
+            "【有问题】"
+        };
+        let stopped = if s["stopped"] == true {
+            "，已按要求停止"
+        } else {
+            ""
+        };
+        (
+            format!("{prefix}Site Runner · 手动批次 {done}/{n}"),
+            format!(
+                "{day} · 已尝试 {n} 项，完成 {done} 项，未完成 {} 项{stopped}。",
+                n - done
+            ),
+        )
     } else if kind == "test" {
         (
             "【测试】Site Runner".into(),
@@ -124,23 +142,32 @@ pub struct Outgoing {
     pub tries: usize,
 }
 pub fn take(db: &mut Connection, now: i64) -> Result<Vec<Outgoing>> {
-    claim_batch(db, now, false)
+    claim_batch(db, now, false, None)
 }
 pub fn take_ready(db: &mut Connection, now: i64) -> Result<Vec<Outgoing>> {
-    claim_batch(db, now, true)
+    claim_batch(db, now, true, None)
 }
-fn claim_batch(db: &mut Connection, now: i64, one_per_channel: bool) -> Result<Vec<Outgoing>> {
+pub(crate) fn claim_batch(
+    db: &mut Connection,
+    now: i64,
+    one_per_channel: bool,
+    only: Option<i64>,
+) -> Result<Vec<Outgoing>> {
     let tx = db.transaction()?;
     let db = &tx;
     let mut work = vec![];
     db.execute_batch("UPDATE deliveries SET state='cancelled' WHERE state='pending' AND NOT EXISTS(SELECT 1 FROM channels c WHERE c.id=deliveries.channel AND c.enabled AND c.revision=deliveries.revision)")?;
+    db.execute_batch("UPDATE deliveries SET state='cancelled' WHERE state='pending' AND EXISTS(
+      SELECT 1 FROM events e WHERE e.id=deliveries.event AND (
+       (e.kind IN ('alert','daily') AND EXISTS(SELECT 1 FROM preferences WHERE name='scheduled_off')) OR
+       (e.kind='manual' AND NOT EXISTS(SELECT 1 FROM manual_policy p WHERE p.channel=deliveries.channel AND p.policy IN ('all',e.reason)))))")?;
     let queue=db.prepare("WITH ready AS (
       SELECT e.id,d.channel,e.kind,e.reason,e.snapshot,e.resolved,e.created,d.tries,
              row_number() OVER(PARTITION BY d.channel ORDER BY e.kind='daily',e.id) position
       FROM deliveries d JOIN events e ON e.id=d.event
-      WHERE d.state='pending' AND d.next_try<=?1
+      WHERE d.state='pending' AND d.next_try<=?1 AND (?3 IS NULL OR e.id=?3)
       AND NOT EXISTS(SELECT 1 FROM deliveries busy WHERE busy.channel=d.channel AND busy.state='sending')
-    ) SELECT * FROM ready WHERE NOT ?2 OR position=1 ORDER BY kind='daily',id,channel LIMIT 100")?.query_map(params![now,one_per_channel],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,bool>(5)?,r.get::<_,i64>(6)?,r.get::<_,usize>(7)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    ) SELECT * FROM ready WHERE NOT ?2 OR position=1 ORDER BY kind='daily',id,channel LIMIT 100")?.query_map(params![now,one_per_channel,only],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,bool>(5)?,r.get::<_,i64>(6)?,r.get::<_,usize>(7)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     for (id, channel, kind, code, snapshot, resolved, created, tries) in queue {
         let m = message(
             id,
@@ -156,6 +183,7 @@ fn claim_batch(db: &mut Connection, now: i64, one_per_channel: bool) -> Result<V
                 "UPDATE deliveries SET state='failed' WHERE event=? AND channel=?",
                 params![id, m.channel],
             )?;
+            channel_incident(db, &m, now)?;
             continue;
         }
         if db.execute("UPDATE deliveries SET state='sending',tries=tries+1 WHERE event=? AND channel=? AND state='pending'",params![id,m.channel])?==0{continue}
@@ -171,6 +199,17 @@ fn claim_batch(db: &mut Connection, now: i64, one_per_channel: bool) -> Result<V
     }
     tx.commit()?;
     Ok(work)
+}
+fn channel_incident(tx: &Connection, m: &Message, now: i64) -> Result<()> {
+    if m.channel == "desktop" || m.kind == "channel" {
+        return Ok(());
+    }
+    if tx.execute("INSERT INTO events(day,kind,scope,reason,created,snapshot)
+              SELECT ?1,'channel',?2,'DELIVERY_FAILED',?3,?4 WHERE NOT EXISTS(SELECT 1 FROM events WHERE kind='channel' AND scope=?2 AND resolved=0)",
+              params![m.day,m.channel,now,json!({"day":m.day}).to_string()])?==1{
+                tx.execute("INSERT INTO deliveries(event,channel,revision) SELECT ?,id,revision FROM channels WHERE id='desktop' AND enabled",[tx.last_insert_rowid()])?;
+            }
+    Ok(())
 }
 pub fn record(
     db: &Connection,
@@ -197,14 +236,10 @@ pub fn record(
     let changed=tx.execute("UPDATE deliveries SET state=?,response=?,next_try=?,uncertain=max(uncertain,?) WHERE event=? AND channel=? AND state='sending' AND tries=?",params![state,status,now+delay,status==0,id,m.channel,tries+1])?;
     if changed == 1
         && m.channel != "desktop"
-        && matches!(m.kind.as_str(), "alert" | "daily" | "test")
+        && matches!(m.kind.as_str(), "alert" | "daily" | "test" | "manual")
     {
         if state == "failed" {
-            if tx.execute("INSERT INTO events(day,kind,scope,reason,created,snapshot)
-              SELECT ?1,'channel',?2,'DELIVERY_FAILED',?3,?4 WHERE NOT EXISTS(SELECT 1 FROM events WHERE kind='channel' AND scope=?2 AND resolved=0)",
-              params![m.day,m.channel,now,json!({"day":m.day}).to_string()])?==1{
-                tx.execute("INSERT INTO deliveries(event,channel,revision) SELECT ?,id,revision FROM channels WHERE id='desktop' AND enabled",[tx.last_insert_rowid()])?;
-            }
+            channel_incident(&tx, &m, now)?;
         } else if state == "accepted" {
             tx.execute(
                 "UPDATE events SET resolved=1 WHERE kind='channel' AND scope=? AND resolved=0",
@@ -277,4 +312,52 @@ pub fn enqueue_test(db: &Connection, channel: &str, now: i64) -> Result<()> {
     }
     tx.commit()?;
     Ok(())
+}
+
+pub fn manual_summary(
+    db: &Connection,
+    total: usize,
+    failed: usize,
+    stopped: bool,
+    now: i64,
+) -> Result<Option<i64>> {
+    if total == 0 {
+        return Ok(None);
+    }
+    if failed > total {
+        return Err("invalid batch counts".into());
+    }
+    let reason = if failed > 0 || stopped {
+        "alert"
+    } else {
+        "normal"
+    };
+    let day = crate::dashboard::day(now);
+    let tx = db.unchecked_transaction()?;
+    let snapshot = json!({"day":day,"total":total,"done":total-failed,"stopped":stopped});
+    tx.execute(
+        "INSERT INTO events(day,kind,scope,reason,created,snapshot) VALUES(?,'manual','',?,?,?)",
+        params![day, reason, now, snapshot.to_string()],
+    )?;
+    let id = tx.last_insert_rowid();
+    let count=tx.execute("INSERT INTO deliveries(event,channel,revision) SELECT ?,c.id,c.revision FROM channels c JOIN manual_policy p ON p.channel=c.id WHERE c.enabled AND c.id IN ('ntfy','webhook') AND p.policy IN ('all',?)",params![id,reason])?;
+    if count == 0 {
+        return Ok(None);
+    }
+    tx.commit()?;
+    Ok(Some(id))
+}
+
+pub fn send_manual(
+    db: &mut Connection,
+    config: &crate::channels::Settings,
+    id: i64,
+) -> Result<Vec<Value>> {
+    let mut receipts = vec![];
+    for job in claim_batch(db, crate::runner::now(), false, Some(id))? {
+        let (status, delay) = config.mobile(&job.message);
+        receipts.push(json!({"channel":job.message.channel,"status":status}));
+        record(db, job, crate::runner::now(), status, delay)?;
+    }
+    Ok(receipts)
 }

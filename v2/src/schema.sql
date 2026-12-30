@@ -50,3 +50,4 @@ CREATE TABLE IF NOT EXISTS attempt_trace(
  job INTEGER,generation INTEGER,entries TEXT NOT NULL,PRIMARY KEY(job,generation),
  FOREIGN KEY(job,generation) REFERENCES attempts(job,generation) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS delivery_queue ON deliveries(state,channel,next_try);
+CREATE TABLE IF NOT EXISTS manual_policy(channel TEXT PRIMARY KEY, policy TEXT NOT NULL CHECK(policy IN ('normal','alert','all')));
