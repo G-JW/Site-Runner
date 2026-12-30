@@ -52,6 +52,19 @@ fn main() -> engine::Result<()> {
         );
         return Ok(());
     }
+    if mode == "rollback-lab" {
+        let before = PathBuf::from(args.next().ok_or("missing pre-upgrade snapshot")?);
+        let after = PathBuf::from(args.next().ok_or("missing post-upgrade snapshot")?);
+        let destination = PathBuf::from(args.next().ok_or("missing new directory")?);
+        if args.next().is_some() {
+            return Err("unexpected argument".into());
+        }
+        println!(
+            "{}",
+            site_runner_lab::migration::rollback_lab(&before, &after, &destination)?
+        );
+        return Ok(());
+    }
     if matches!(mode.as_str(), "backup-lab" | "restore-lab") {
         let source = PathBuf::from(args.next().ok_or("missing database")?);
         let destination = PathBuf::from(args.next().ok_or("missing new directory")?);
@@ -242,13 +255,11 @@ fn oneshot() -> engine::Result<i32> {
             let mut attempted = 0;
             let mut failed = 0;
             loop {
-                if let Some(id) = dashboard::due(&db)? {
-                    let due: i64 =
-                        db.query_row("SELECT due FROM jobs WHERE id=?", [id], |r| r.get(0))?;
-                    if due > cutoff {
-                        break;
-                    }
-                    batch.scheduled(&mut db, id)?;
+                let selected = batch.scheduled(&mut db, cutoff)?;
+                if selected.is_empty() {
+                    break;
+                }
+                for id in selected {
                     let state: String =
                         db.query_row("SELECT state FROM jobs WHERE id=?", [id], |r| r.get(0))?;
                     if state == "pending" {
@@ -258,8 +269,6 @@ fn oneshot() -> engine::Result<i32> {
                     if state != "done" {
                         failed += 1;
                     }
-                } else {
-                    break;
                 }
             }
             drop(batch);
@@ -314,15 +323,13 @@ fn oneshot() -> engine::Result<i32> {
         }
         _ => sites.retain(|s| s.enabled),
     }
-    let mut results = vec![];
-    let mut names = Vec::new();
-    for site in sites {
-        let result = catalog::manual(&mut db, &site, headed.unwrap_or(false))?;
-        if result["status"] == "failed" {
-            names.push(site.name);
-        }
-        results.push(result);
-    }
+    let results = catalog::manual_sites(&mut db, &sites, headed.unwrap_or(false))?;
+    let names: Vec<_> = sites
+        .iter()
+        .zip(&results)
+        .filter(|(_, r)| r["status"] == "failed")
+        .map(|(s, _)| s.name.clone())
+        .collect();
     let failed = results.iter().filter(|v| v["status"] == "failed").count();
     let mut notifications = Vec::new();
     if !results.is_empty() {

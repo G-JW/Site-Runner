@@ -141,7 +141,7 @@ pub fn snapshot(db: &Connection) -> Result<Value> {
         notices.push(json!({"attempted":r.get::<_,Option<i64>>(14)?,"mock":r.get::<_,bool>(11)?,"message":m,"state":r.get::<_,String>(5)?,"at":r.get::<_,i64>(6)?,"response":r.get::<_,Option<i64>>(7)?,"tries":r.get::<_,i64>(8)?,"next":r.get::<_,i64>(9)?,"uncertain":r.get::<_,bool>(10)?}));
     }
     Ok(
-        json!({"retention":crate::history::retention(db)?,"manual":crate::manual::progress(db)?,"paused":planner::paused(db)?,"audit":audit,"permissions":permissions,"incomplete":incomplete,"routes":routes,"sites":crate::catalog::list(db)?,"drafts":drafts,"today":day(now()),"days":days,"notices":notices,"daily":daily(db)?}),
+        json!({"concurrency":crate::runner::concurrency(db)?,"retention":crate::history::retention(db)?,"manual":crate::manual::progress(db)?,"paused":planner::paused(db)?,"audit":audit,"permissions":permissions,"incomplete":incomplete,"routes":routes,"sites":crate::catalog::list(db)?,"drafts":drafts,"today":day(now()),"days":days,"notices":notices,"daily":daily(db)?}),
     )
 }
 pub fn repair(db: &mut Connection, id: i64) -> Result<()> {

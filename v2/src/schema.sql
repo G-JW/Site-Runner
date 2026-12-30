@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS deliveries(
  tries INTEGER DEFAULT 0,next_try INTEGER DEFAULT 0,response INTEGER,uncertain INTEGER DEFAULT 0,
  PRIMARY KEY(event,channel));
 CREATE TABLE IF NOT EXISTS preferences(name TEXT PRIMARY KEY,value TEXT);
+INSERT OR IGNORE INTO preferences(name,value) VALUES('database_lineage',hex(randomblob(16)));
 CREATE TABLE IF NOT EXISTS drafts(id TEXT,revision INTEGER,request TEXT UNIQUE,body TEXT,stage TEXT DEFAULT 'disabled',PRIMARY KEY(id,revision));
 CREATE TABLE IF NOT EXISTS catalog(id TEXT PRIMARY KEY,name TEXT NOT NULL,folder TEXT NOT NULL,adapter TEXT NOT NULL,profile TEXT NOT NULL,cron TEXT NOT NULL,enabled INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS group_schedule(folder TEXT PRIMARY KEY,cron TEXT NOT NULL);

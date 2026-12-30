@@ -84,3 +84,31 @@ test("recorded templates strip the transient lab address and reject other naviga
     convertLab(sample("await page.goto('https://fixture.invalid');"), origin),
   );
 });
+test("concurrent contexts reach separate permits before either grant", async (t) => {
+  const child = spawn(process.execPath, ["v2/worker.mjs"], { timeout: 15000 });
+  const exit = once(child, "exit");
+  t.after(() => {
+    if (child.exitCode === null) child.kill();
+  });
+  const lines = createInterface({ input: child.stdout })[
+    Symbol.asyncIterator
+  ]();
+  const send = (v) => child.stdin.write(JSON.stringify(v) + "\n");
+  const next = async () => JSON.parse((await lines.next()).value);
+  send({
+    batch: ["a", "b"].map((id) => ({ id, name: "ready", day: "2026-12-29" })),
+  });
+  const first = await next(),
+    second = await next();
+  assert.deepEqual([first.intent, second.intent].sort(), ["a", "b"]);
+  send({ grant: null });
+  send({ grant: second.intent });
+  const replies = [await next(), await next()];
+  for (const r of replies) {
+    assert.equal(r.writes, Number(r.id === second.intent));
+    assert.equal(r.code, r.id === second.intent ? "CHECKED_IN" : "CANCELLED");
+    assert.equal(r.pages, 0);
+  }
+  child.stdin.end();
+  assert.equal((await exit)[0], 0);
+});

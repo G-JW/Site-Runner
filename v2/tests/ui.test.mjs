@@ -208,14 +208,27 @@ test("Calendar and drafts in Edge", { timeout: 60000 }, async (t) => {
   }
   await page.locator("[data-view=plans]").click();
   await page.evaluate(() =>
-    window.phase({ serial: 2, active: { task: "ready", phase: "verify" } }),
+    window.phase({
+      serial: 2,
+      active: [
+        { task: "ready", phase: "verify" },
+        { task: "login", phase: "inspect" },
+      ],
+    }),
   );
-  await expect(page.locator("#activity")).toContainText("运行中 · 示例 · 核验");
+  await expect(page.locator("#activity")).toContainText(
+    "运行中 · 示例 · 核验 · 登录示例 · 状态判断",
+  );
   await page.evaluate(() => {
     window.phase({ serial: 3, active: null });
-    window.phase({ serial: 1, active: { task: "ready", phase: "open" } });
+    window.phase({ serial: 1, active: [{ task: "ready", phase: "open" }] });
   });
   await expect(page.locator("#activity")).toBeHidden();
+  await expect(page.locator("#concurrency")).toHaveValue("3");
+  await page.locator("#concurrency").selectOption("2");
+  await expect
+    .poll(() => page.evaluate(() => window.lastEdit))
+    .toEqual({ op: "concurrency", value: { limit: 2 } });
   const pending = page.locator("#drafts .line").filter({ hasText: "pending" });
   await expect(pending).toContainText("重置时区");
   await expect(pending.getByRole("button")).toHaveCount(2);

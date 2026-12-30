@@ -213,6 +213,17 @@ pub fn edit(db: &mut Connection, op: &str, v: &Value) -> Result<()> {
     if crate::manual::busy(db)? {
         return Err("手动批次进行中，请先停止或等待完成".into());
     }
+    if op == "concurrency" {
+        let limit = v["limit"]
+            .as_u64()
+            .filter(|n| (1..=10).contains(n))
+            .ok_or("并发数应为 1 至 10")?;
+        db.execute(
+            "INSERT OR REPLACE INTO preferences VALUES('maxConcurrency',?)",
+            [limit.to_string()],
+        )?;
+        return Ok(());
+    }
     if op == "save" {
         save(db, v)?;
         return Ok(());
@@ -314,16 +325,33 @@ pub fn edit(db: &mut Connection, op: &str, v: &Value) -> Result<()> {
     Ok(())
 }
 pub fn manual(db: &mut Connection, s: &Site, headed: bool) -> Result<Value> {
-    let mut t = s.task();
-    t.source = "manual".into();
-    let now = runner::now();
-    let key: String = db.query_row("SELECT hex(randomblob(16))", [], |r| r.get(0))?;
-    let id = engine::insert(db, &t, &dashboard::day(now), now, now + 60, None, &key)?;
-    runner::run_mode(db, id, false, headed)?;
-    let code: String = db.query_row("SELECT code FROM jobs WHERE id=?", [id], |r| r.get(0))?;
-    Ok(
-        serde_json::json!({"siteId":s.id,"code":code,"status":if matches!(code.as_str(),"ALREADY_DONE"|"CHECKED_IN"|"CONFIRMED_DONE"|"VISITED"){"success"}else{"failed"}}),
-    )
+    Ok(manual_sites(db, std::slice::from_ref(s), headed)?.remove(0))
+}
+pub fn manual_sites(db: &mut Connection, sites: &[Site], headed: bool) -> Result<Vec<Value>> {
+    let limit = runner::concurrency(db)?;
+    let mut results = vec![Value::Null; sites.len()];
+    let mut batch = runner::Batch::default();
+    while results.iter().any(Value::is_null) {
+        let indices = runner::wave(
+            sites
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| results[*i].is_null())
+                .map(|(i, s)| (i, s.task())),
+            limit,
+        );
+        let tasks: Vec<_> = indices.iter().map(|&i| &sites[i]).collect();
+        let jobs = crate::manual::prepare(db, &tasks, runner::now(), false)?;
+        batch.run_group(db, &jobs, headed)?;
+        for (i, (job, _)) in indices.into_iter().zip(jobs) {
+            let (code, state): (String, String) =
+                db.query_row("SELECT code,state FROM jobs WHERE id=?", [job], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?;
+            results[i] = serde_json::json!({"siteId":sites[i].id,"code":code,"status":if state=="done"{"success"}else{"failed"}});
+        }
+    }
+    Ok(results)
 }
 
 pub fn prepare_trial(db: &Connection, input: &Value, ts: i64) -> Result<i64> {

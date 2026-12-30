@@ -449,8 +449,12 @@ fn cycle(h: &AppHandle, db: &mut Connection, req: Option<Request>) -> engine::Re
         _ => {}
     }
     planner::expand(db, now())?;
-    if let Some(id) = due(db)? {
-        h.state::<Core>().batch.lock().unwrap().scheduled(db, id)?;
+    if due(db)?.is_some() {
+        h.state::<Core>()
+            .batch
+            .lock()
+            .unwrap()
+            .scheduled(db, now())?;
     } else if manual::busy(db)? {
         manual::run_next(db, &mut h.state::<Core>().batch.lock().unwrap())?;
     }
@@ -559,7 +563,7 @@ fn smoke_check(
     let n = s["notices"].as_array().unwrap().len();
     println!("background: {summary}, deliveries: {n}");
     let activity = h.state::<Core>().activity.lock().unwrap().clone();
-    if !activity["active"].is_null() || activity["serial"].as_u64().unwrap_or(0) <= 6 {
+    if !activity["active"].is_null() || activity["serial"].as_u64().unwrap_or(0) <= 7 {
         return Err("missing execution phases or stale activity".into());
     }
     if summary["done"] != 2 || n != 3 || !h.webview_windows().is_empty() {
@@ -823,9 +827,23 @@ fn main() {
             std::thread::spawn(move || {
                 let handle = h.clone();
                 let serial = std::cell::Cell::new(0_u64);
+                let current =
+                    std::cell::RefCell::new(std::collections::BTreeMap::<i64, Value>::new());
                 site_runner_lab::runner::observe_runs(move |active| {
                     serial.set(serial.get() + 1);
-                    let state = json!({"serial":serial.get(),"active":active});
+                    let mut current = current.borrow_mut();
+                    if let Some(job) = active["job"].as_i64() {
+                        if active["phase"] == "finished" {
+                            current.remove(&job);
+                        } else {
+                            current.insert(job, active);
+                        }
+                    } else {
+                        current.clear();
+                    }
+                    let jobs = current.values().collect::<Vec<_>>();
+                    let state =
+                        json!({"serial":serial.get(),"active":(!jobs.is_empty()).then_some(jobs)});
                     *handle.state::<Core>().activity.lock().unwrap() = state.clone();
                     let _ = handle.emit("execution-phase", state);
                 });

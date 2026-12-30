@@ -26,6 +26,18 @@ test("v2 CLI list, argument validation and manual deduplication", (t) => {
     "CONFIRMED_DONE",
   );
   assert.equal(run("--run-site", "login").status, 1);
+  const batch = run("--run-all");
+  assert.equal(batch.status, 1, batch.stderr);
+  const summary = JSON.parse(batch.stdout);
+  assert.equal(summary.failed, 1);
+  assert.deepEqual(
+    summary.results.map((r) => r.siteId),
+    ["done", "ready", "login"],
+  );
+  assert.deepEqual(
+    summary.results.map((r) => r.code),
+    ["ALREADY_DONE", "CONFIRMED_DONE", "LOGIN_REQUIRED"],
+  );
   assert.deepEqual(JSON.parse(run("--summary").stdout).days, {});
 });
 test("external one-shot wake claims due jobs only and releases the lock", async (t) => {
@@ -57,13 +69,34 @@ test("external one-shot wake claims due jobs only and releases the lock", async 
     db.prepare(
       "INSERT INTO jobs(task,spec,day,due,cutoff,logical) VALUES('a',?,date('now'),unixepoch()+?,unixepoch()+7200,?)",
     ).run(JSON.stringify(task), delta, String(delta));
+  for (const [id, profile] of [
+    ["b", "A"],
+    ["c", "B"],
+  ]) {
+    db.prepare(
+      "INSERT INTO jobs(task,spec,day,due,cutoff,logical) VALUES(?,?,date('now'),unixepoch(),unixepoch()+7200,?)",
+    ).run(id, JSON.stringify({ ...task, id, profile }), id);
+  }
   db.close();
   const first = run("--run-due");
   assert.equal(first.status, 0, first.stderr);
-  assert.equal(JSON.parse(first.stdout).attempted, 1);
+  assert.equal(JSON.parse(first.stdout).attempted, 3);
+  const ledger = new DatabaseSync(join(root, "runner.sqlite"));
+  assert.equal(ledger.prepare("SELECT sum(writes) n FROM attempts").get().n, 2);
+  assert.equal(
+    ledger
+      .prepare("SELECT count(*) n FROM jobs WHERE code='CONFIRMED_DONE'")
+      .get().n,
+    1,
+  );
+  assert.equal(
+    ledger.prepare("SELECT count(*) n FROM actions WHERE confirmed").get().n,
+    2,
+  );
+  ledger.close();
   assert.equal(JSON.parse(run("--run-due").stdout).attempted, 0);
   const summary = Object.values(JSON.parse(run("--summary").stdout).days)[0];
-  assert.equal(summary.done, 1);
+  assert.equal(summary.done, 3);
   assert.equal(summary.pending, 1);
 });
 test("failure screenshots stay in local history and out of CLI output", async (t) => {

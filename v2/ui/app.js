@@ -498,14 +498,15 @@ let activitySerial = 0;
 function renderActivity(state) {
   if (!state || state.serial <= activitySerial) return;
   activitySerial = state.serial;
-  const running = state.active;
+  const running = state.active ?? [];
   const line = el("activity");
-  line.hidden = !running;
-  line.textContent = running
+  line.hidden = !running.length;
+  line.textContent = running.length
     ? [
         tr("运行中"),
-        names[running.task] || running.task,
-        stages[running.phase],
+        ...running.map((r) =>
+          [names[r.task] || r.task, stages[r.phase]].join(" · "),
+        ),
       ].join(" · ")
     : "";
 }
@@ -1003,6 +1004,20 @@ el("runVisible").onclick = () =>
   );
 el("runAll").onclick = () =>
   runSelection(data.sites.filter((s) => s.enabled).map((s) => s.id));
+for (let n = 1; n <= 10; n++)
+  el("concurrency").add(new Option(String(n), String(n)));
+el("concurrency").onchange = async (e) => {
+  const field = e.target;
+  field.disabled = true;
+  try {
+    await change("concurrency", { limit: Number(field.value) });
+  } catch (error) {
+    field.value = data.concurrency ?? 3;
+    el("notice").textContent = String(error);
+  } finally {
+    field.disabled = !!data.manual?.pending;
+  }
+};
 el("batchFolder").onchange = () => {
   pickedSites.clear();
   renderSites();
@@ -1016,6 +1031,8 @@ function renderBatch() {
     make(folder, "option", name || tr("未分类")).value = JSON.stringify(name);
   folder.value = before;
   if (folder.selectedIndex < 0) folder.value = "";
+  el("concurrency").value = data.concurrency ?? 3;
+  el("concurrency").disabled = !!data.manual?.pending;
   const p = el("batchProgress"),
     s = data.manual;
   p.replaceChildren();
@@ -1046,7 +1063,7 @@ function renderBatch() {
       s.cancelled,
   );
   if (s.pending)
-    button(p, tr("完成当前任务后停止"), async (e) => {
+    button(p, tr("完成已开始的任务后停止"), async (e) => {
       e.currentTarget.disabled = true;
       try {
         await change("stop_batch", {});

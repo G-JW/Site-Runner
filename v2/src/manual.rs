@@ -1,11 +1,11 @@
-// One foreground selection. No site is claimed until the prior item returns.
+// One foreground selection. Stop takes effect before claiming the next group.
 // Pending selections are discarded on process recovery, never auto-resumed.
 use crate::{
     catalog, dashboard,
     engine::{self, Result},
     runner,
 };
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use serde_json::Value;
 pub fn busy(db: &Connection) -> Result<bool> {
     Ok(db.query_row(
@@ -47,24 +47,53 @@ pub fn start(db: &mut Connection, input: &Value) -> Result<()> {
     tx.commit()?;
     Ok(())
 }
+#[cfg(test)]
 pub fn next(db: &mut Connection, ts: i64) -> Result<Option<i64>> {
-    let tx = db.transaction()?;
-    let Some(task)=tx.query_row("SELECT task FROM manual_queue WHERE job IS NULL AND NOT cancelled ORDER BY position LIMIT 1",[],|r|r.get::<_,String>(0)).optional()? else{return Ok(None)};
-    let mut t = catalog::list(&tx)?
-        .into_iter()
-        .find(|s| s.id == task)
-        .ok_or("任务已移除")?
-        .task();
-    t.source = "manual".into();
-    let key: String = tx.query_row("SELECT hex(randomblob(16))", [], |r| r.get(0))?;
-    let id = engine::insert(&tx, &t, &dashboard::day(ts), ts, ts + 60, None, &key)?;
-    tx.execute(
-        "UPDATE manual_queue SET job=? WHERE task=?",
-        params![id, task],
-    )?;
-    tx.commit()?;
-    Ok(Some(id))
+    Ok(next_group(db, ts, 1)?.first().map(|x| x.0))
 }
+
+pub(crate) fn next_group(db: &mut Connection, ts: i64, limit: usize) -> Result<Vec<(i64, bool)>> {
+    let ids = db
+        .prepare(
+            "SELECT task FROM manual_queue WHERE job IS NULL AND NOT cancelled ORDER BY position",
+        )?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let sites = catalog::list(db)?;
+    let mut candidates = vec![];
+    for id in ids {
+        let site = sites.iter().find(|s| s.id == id).ok_or("任务已移除")?;
+        candidates.push((site, site.task()));
+    }
+    prepare(db, &runner::wave(candidates, limit), ts, true)
+}
+pub(crate) fn prepare(
+    db: &mut Connection,
+    sites: &[&catalog::Site],
+    ts: i64,
+    queued: bool,
+) -> Result<Vec<(i64, bool)>> {
+    let tx = db.transaction()?;
+    let mut jobs = vec![];
+    for site in sites {
+        let mut t = site.task();
+        t.source = "manual".into();
+        let key: String = tx.query_row("SELECT hex(randomblob(16))", [], |r| r.get(0))?;
+        let id = engine::insert(&tx, &t, &dashboard::day(ts), ts, ts + 60, None, &key)?;
+        if queued
+            && tx.execute(
+                "UPDATE manual_queue SET job=? WHERE task=? AND job IS NULL AND NOT cancelled",
+                params![id, site.id],
+            )? != 1
+        {
+            return Err("批次已变更".into());
+        }
+        jobs.push((id, false));
+    }
+    tx.commit()?;
+    Ok(jobs)
+}
+
 pub fn progress(db: &Connection) -> Result<Value> {
     let raw: String = db.query_row(
         "SELECT json_object('size',count(*),'cancelled',coalesce(sum(q.cancelled),0),
@@ -80,8 +109,9 @@ pub fn progress(db: &Connection) -> Result<Value> {
     Ok(serde_json::from_str(&raw)?)
 }
 pub fn run_next(db: &mut Connection, batch: &mut runner::Batch) -> Result<()> {
-    if let Some(id) = next(db, runner::now())? {
-        batch.run(db, id, false, false)?;
+    let jobs = next_group(db, runner::now(), runner::concurrency(db)?)?;
+    if !jobs.is_empty() {
+        batch.run_group(db, &jobs, false)?;
         if !busy(db)? {
             report(db, false)?;
         }

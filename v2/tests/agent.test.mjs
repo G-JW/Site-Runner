@@ -12,7 +12,18 @@ test(
   { timeout: 20000 },
   async (t) => {
     const root = mkdtempSync(join(tmpdir(), "runner-agent-"));
-    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const clients = [];
+    let permissions;
+    t.after(async () => {
+      for (const close of clients) await close();
+      permissions?.close();
+      rmSync(root, {
+        recursive: true,
+        force: true,
+        maxRetries: 3,
+        retryDelay: 100,
+      });
+    });
     const call = (mode, ...requests) => {
       const r = spawnSync(
         process.env.RUNNER_CTL || "target/debug/runnerctl",
@@ -58,7 +69,7 @@ test(
         "mcp",
         root,
       ]);
-      t.after(() => child.stdin.end());
+      const exit = once(child, "close");
       const responses = createInterface({ input: child.stdout })[
         Symbol.asyncIterator
       ]();
@@ -67,10 +78,10 @@ test(
         return JSON.parse((await responses.next()).value);
       };
       send.close = async () => {
-        const exit = once(child, "exit");
-        child.stdin.end();
+        if (!child.stdin.writableEnded) child.stdin.end();
         assert.equal((await exit)[0], 0);
       };
+      clients.push(send.close);
       return send;
     }
     const first = connect(),
@@ -86,8 +97,7 @@ test(
     assert.notEqual(init.result.instructions, other.result.instructions);
     const code = init.result.instructions.match(/mcp-[A-F0-9]{12}/)[0];
     assert.equal((await first(msg(2, save))).result.isError, true);
-    const permissions = new DatabaseSync(join(root, "runner.sqlite"));
-    t.after(() => permissions.close());
+    permissions = new DatabaseSync(join(root, "runner.sqlite"));
     const grant = permissions.prepare(
       "UPDATE permissions SET expires=unixepoch()+60 WHERE substr(client,1,16)=?",
     );

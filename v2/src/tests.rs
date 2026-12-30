@@ -1397,3 +1397,89 @@ fn rejection_without_a_recorded_write_stays_unknown() {
         assert!(!permit(&mut db, &next, 6).unwrap());
     }
 }
+
+#[test]
+fn rollback_carries_both_completed_and_in_flight_actions_into_reused_job_numbers() {
+    use crate::migration::{rollback_lab, snapshot_lab};
+    let root = std::env::temp_dir().join(format!("runner-rollback-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let source = root.join("live.sqlite");
+    let mut db = Connection::open(&source).unwrap();
+    init(&db).unwrap();
+    let before = root.join("before");
+    let after = root.join("after");
+    let dest = root.join("result");
+    snapshot_lab(&source, &before, false).unwrap();
+    for account in ["A", "B"] {
+        let id = add(&mut db, account, account, 10);
+        let lease = claim(&mut db, id, 11).unwrap().unwrap();
+        assert!(permit(&mut db, &lease, 12).unwrap());
+        if account == "A" {
+            finish_with_writes(&mut db, &lease, 13, "CHECKED_IN", Some(1)).unwrap();
+        }
+    }
+    drop(db);
+    snapshot_lab(&source, &after, false).unwrap();
+    rollback_lab(
+        &before.join("snapshot.sqlite"),
+        &after.join("snapshot.sqlite"),
+        &dest,
+    )
+    .unwrap();
+    let mut db = Connection::open(dest.join("runner.sqlite")).unwrap();
+    assert!(crate::planner::paused(&db).unwrap());
+    for account in ["A", "B"] {
+        let id = add(&mut db, account, account, 20);
+        let lease = claim(&mut db, id, 21).unwrap().unwrap();
+        assert_eq!(lease.prior, Some(account == "A"));
+        assert!(!permit(&mut db, &lease, 22).unwrap());
+    }
+    drop(db);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn execution_limit_is_persisted_and_rejects_invalid_updates() {
+    let mut db = setup();
+    for n in [0, 11, -1] {
+        assert!(
+            crate::catalog::edit(&mut db, "concurrency", &serde_json::json!({"limit":n})).is_err()
+        );
+    }
+    assert_eq!(crate::dashboard::snapshot(&db).unwrap()["concurrency"], 3);
+    crate::catalog::edit(&mut db, "concurrency", &serde_json::json!({"limit":2})).unwrap();
+    assert_eq!(crate::dashboard::snapshot(&db).unwrap()["concurrency"], 2);
+}
+
+#[test]
+fn manual_groups_obey_capacity_browser_and_profile_order() {
+    use crate::manual;
+    let mut db = setup();
+    db.execute_batch("UPDATE catalog SET profile='shared' WHERE id IN ('ready','login');")
+        .unwrap();
+    manual::start(
+        &mut db,
+        &serde_json::json!({"ids":["ready","login","done"]}),
+    )
+    .unwrap();
+    let jobs = manual::next_group(&mut db, 10, 3).unwrap();
+    assert_eq!(jobs.len(), 2);
+    let names: Vec<String> = jobs
+        .iter()
+        .map(|(id, _)| {
+            db.query_row("SELECT task FROM jobs WHERE id=?", [id], |r| r.get(0))
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(names, ["ready", "done"]);
+    manual::cancel(&db).unwrap();
+    assert_eq!(manual::progress(&db).unwrap()["cancelled"], 1);
+    let a = Task::demo("a", "A");
+    let mut b = Task::demo("b", "B");
+    b.browser = "chrome".into();
+    let c = Task::demo("c", "B");
+    let d = Task::demo("d", "D");
+    let items = vec![(1, a), (2, b), (3, c), (4, d)];
+    assert_eq!(crate::runner::wave(items.clone(), 1), [1]);
+    assert_eq!(crate::runner::wave(items, 3), [1, 4]);
+}

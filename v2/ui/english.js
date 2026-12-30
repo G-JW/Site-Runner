@@ -406,7 +406,10 @@ window.englishLabels = {
   " · 待核对 ": " · Unverified ",
   " · 未开始 ": " · Waiting ",
   " · 已取消 ": " · Cancelled ",
-  完成当前任务后停止: "Stop after current task",
+  完成已开始的任务后停止: "Stop after active tasks",
+  最大并发数: "Concurrency limit",
+  "同一档案按顺序执行。不同浏览器或不同类型的任务分组运行。":
+    "Tasks on one profile run in order. Browsers and execution modes run in separate groups.",
   重试失败项: "Retry failures",
   恢复未保存的草稿: "Recover unsaved draft",
   "选择 ": "Select ",

@@ -4,8 +4,7 @@ import { scenario } from "./scenario.mjs";
 const input = createInterface({ input: process.stdin });
 const lines = input[Symbol.asyncIterator]();
 let browser, source;
-async function execute(options, single = false) {
-  const { id } = options;
+async function openBrowser(options) {
   const channel = options.browser ?? "msedge";
   if (!["msedge", "chrome", "chromium"].includes(channel))
     throw Error("invalid browser source");
@@ -20,6 +19,9 @@ async function execute(options, single = false) {
     headless: !options.headed,
     timeout: 10000,
   });
+}
+async function execute(options, single = false) {
+  const { id } = options;
   const progress =
     !single && options.progress === true
       ? (phase) => console.log(JSON.stringify({ progress: id, phase }))
@@ -40,15 +42,38 @@ async function execute(options, single = false) {
   console.log(JSON.stringify({ ...result, id }));
 }
 try {
-  if (process.argv[2]) await execute(JSON.parse(process.argv[2]), true);
-  else
+  if (process.argv[2]) {
+    const options = JSON.parse(process.argv[2]);
+    await openBrowser(options);
+    await execute(options, true);
+  } else
     while (true) {
       const command = await lines.next();
       if (command.done) break;
       const options = JSON.parse(command.value);
-      if (typeof options.id !== "string" && !Number.isSafeInteger(options.id))
+      const group = options.batch ?? [options];
+      if (
+        !Array.isArray(group) ||
+        !group.length ||
+        group.length > 10 ||
+        new Set(group.map((o) => o.id)).size !== group.length ||
+        group.some(
+          (o) =>
+            (typeof o.id !== "string" && !Number.isSafeInteger(o.id)) ||
+            o.browser !== group[0].browser ||
+            o.headed !== group[0].headed,
+        )
+      )
         break;
-      await execute(options);
+      await openBrowser(group[0]);
+      // stdin replies are consumed in intent order and checked against each lease.
+      await Promise.all(
+        group.map((o) =>
+          execute(o).catch(() =>
+            console.log(JSON.stringify({ id: o.id, error: true })),
+          ),
+        ),
+      );
     }
 } finally {
   input.close();

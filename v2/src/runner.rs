@@ -55,55 +55,128 @@ struct Worker {
     child: std::process::Child,
     rx: mpsc::Receiver<String>,
 }
-impl Batch {
-    pub fn scheduled(&mut self, db: &mut Connection, id: i64) -> Result<()> {
-        let login = db.query_row(
-            "SELECT repaired AND code='LOGIN_REQUIRED' FROM jobs WHERE id=?",
-            [id],
-            |r| r.get(0),
-        )?;
-        self.run(db, id, login, false)
-    }
-
-    pub fn run(&mut self, db: &mut Connection, id: i64, login: bool, headed: bool) -> Result<()> {
-        let Some(l) = claim(db, id, now())? else {
-            return Ok(());
-        };
-        let _active = Active;
-        report(&l, "prepare");
-        let session = format!("sim-login:{}", json!([l.task.browser, l.task.profile]));
-        let authenticated = login
-            || (l.task.adapter == "login"
-                && db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM preferences WHERE name=? AND value='true')",
-                    [&session],
-                    |r| r.get::<_, bool>(0),
-                )?);
-        let (code, writes) = if l.prior == Some(true) {
-            ("CONFIRMED_DONE".to_owned(), 0)
-        } else {
-            match self.execute(db, &l, authenticated, headed) {
-                Ok(result) => result,
-                Err(_) => {
-                    self.worker = None;
-                    ("BROWSER_UNAVAILABLE".into(), -1)
-                }
-            }
-        };
+struct Running {
+    lease: Lease,
+    login: bool,
+    authenticated: bool,
+    session: String,
+    granted: bool,
+    id: String,
+}
+impl Running {
+    fn finish(&self, db: &mut Connection, code: &str, writes: i64) -> Result<()> {
+        let l = &self.lease;
         let ts = now();
-        if !finish_with_writes(db, &l, ts, &code, (writes >= 0).then_some(writes))? {
-            expire(db, &l, ts)?;
-        } else if login
+        if !finish_with_writes(db, l, ts, code, (writes >= 0).then_some(writes))? {
+            expire(db, l, ts)?;
+        } else if self.login
             && l.prior != Some(true)
-            && matches!(
-                code.as_str(),
-                "CHECKED_IN" | "ALREADY_DONE" | "CONFIRMED_DONE"
-            )
+            && matches!(code, "CHECKED_IN" | "ALREADY_DONE" | "CONFIRMED_DONE")
         {
             db.execute(
                 "INSERT OR REPLACE INTO preferences VALUES(?,'true')",
-                [session],
+                [&self.session],
             )?;
+        }
+        Ok(())
+    }
+}
+pub fn concurrency(db: &Connection) -> Result<usize> {
+    let n:i64=db.query_row("SELECT coalesce((SELECT cast(value AS INTEGER) FROM preferences WHERE name='maxConcurrency'),3)",[],|r|r.get(0))?;
+    Ok(n.clamp(1, 10) as usize)
+}
+
+// One browser per group. Never overtake an earlier task on the same profile,
+// even if its browser or deadline class belongs to a later group.
+pub(crate) fn wave<T>(items: impl IntoIterator<Item = (T, Task)>, limit: usize) -> Vec<T> {
+    let mut profiles = std::collections::HashSet::new();
+    let mut group = None;
+    let mut selected = vec![];
+    for (value, t) in items {
+        if !profiles.insert(t.profile) {
+            continue;
+        }
+        let key = (t.browser, t.visit.is_some());
+        if group.get_or_insert_with(|| key.clone()) == &key {
+            selected.push(value);
+            if selected.len() >= limit {
+                break;
+            }
+        }
+    }
+    selected
+}
+
+impl Batch {
+    pub fn scheduled(&mut self, db: &mut Connection, cutoff: i64) -> Result<Vec<i64>> {
+        let rows=db.prepare("SELECT id,repaired AND code='LOGIN_REQUIRED',spec FROM jobs WHERE state='pending' AND json_extract(spec,'$.source') NOT IN ('trial','manual') AND due<=? ORDER BY due,id LIMIT 500")?
+        .query_map([cutoff],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,bool>(1)?,r.get::<_,String>(2)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+        let candidates = rows
+            .into_iter()
+            .map(|(id, login, raw)| Ok(((id, login), serde_json::from_str::<Task>(&raw)?)))
+            .collect::<Result<Vec<_>>>()?;
+        let items = wave(candidates, concurrency(db)?);
+        self.run_group(db, &items, false)?;
+        Ok(items.into_iter().map(|(id, _)| id).collect())
+    }
+
+    pub fn run(&mut self, db: &mut Connection, id: i64, login: bool, headed: bool) -> Result<()> {
+        self.run_group(db, &[(id, login)], headed)
+    }
+    pub(crate) fn run_group(
+        &mut self,
+        db: &mut Connection,
+        items: &[(i64, bool)],
+        headed: bool,
+    ) -> Result<()> {
+        if items.len() > 10 {
+            return Err("invalid batch size".into());
+        }
+        let _active = Active;
+        let mut pending = Vec::new();
+        for &(id, login) in items {
+            let Some(l) = claim(db, id, now())? else {
+                continue;
+            };
+            report(&l, "prepare");
+            let session = format!("sim-login:{}", json!([l.task.browser, l.task.profile]));
+            let authenticated = login
+                || (l.task.adapter == "login"
+                    && db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM preferences WHERE name=? AND value='true')",
+                        [&session],
+                        |r| r.get::<_, bool>(0),
+                    )?);
+            let run = Running {
+                id: format!("{}-{}", l.id, l.generation),
+                lease: l,
+                login,
+                authenticated,
+                session,
+                granted: false,
+            };
+            if run.lease.prior == Some(true) {
+                run.finish(db, "CONFIRMED_DONE", 0)?;
+                report(&run.lease, "finished");
+            } else {
+                pending.push(run);
+            }
+        }
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let result = self.execute(db, &mut pending, headed);
+        if !pending.is_empty() {
+            self.worker = None;
+            let code = if result.is_err() {
+                "BROWSER_UNAVAILABLE"
+            } else {
+                "TIMEOUT"
+            };
+            for run in pending {
+                run.finish(db, code, -1)?;
+            }
         }
         Ok(())
     }
@@ -132,30 +205,46 @@ impl Batch {
     fn execute(
         &mut self,
         db: &mut Connection,
-        l: &Lease,
-        login: bool,
+        pending: &mut Vec<Running>,
         headed: bool,
-    ) -> Result<(String, i64)> {
+    ) -> Result<()> {
         if self.worker.is_none() {
             self.worker = Some(Self::spawn()?);
         }
         let worker = self.worker.as_mut().unwrap();
-        let id = format!("{}-{}", l.id, l.generation);
         let input = worker.child.stdin.as_mut().ok_or("worker disconnected")?;
-        writeln!(
-            input,
-            "{}",
-            json!({"id":id,"progress":OBSERVER.with(|slot|slot.get().is_some()),"diagnostics":true,"visit":l.task.visit,"browser":l.task.browser,"headed":headed,"name":l.task.adapter,"day":l.business,"readOnly":l.prior.is_some(),"login":login})
-        )?;
-        let deadline =
-            Instant::now() + Duration::from_secs(if l.task.visit.is_some() { 95 } else { 35 });
-        let mut granted = false;
+        let progress = OBSERVER.with(|slot| slot.get().is_some());
+        let commands:Vec<_>=pending.iter().map(|run|{
+            let l=&run.lease;
+            json!({"id":run.id,"progress":progress,"diagnostics":true,"visit":l.task.visit,"browser":l.task.browser,"headed":headed,"name":l.task.adapter,"day":l.business,"readOnly":l.prior.is_some(),"login":run.authenticated})
+        }).collect();
+        writeln!(input, "{}", json!({"batch":commands}))?;
+        let deadline = Instant::now()
+            + Duration::from_secs(if pending.iter().all(|r| r.lease.task.visit.is_some()) {
+                95
+            } else {
+                35
+            });
         while let Ok(line) = worker
             .rx
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
         {
             let v: Value = serde_json::from_str(&line)?;
-            if v["progress"] == id {
+            let key = v
+                .get("progress")
+                .or_else(|| v.get("intent"))
+                .or_else(|| v.get("id"))
+                .and_then(Value::as_str)
+                .ok_or("missing worker id")?;
+            let index = pending
+                .iter()
+                .position(|r| r.id == key)
+                .ok_or("stale worker")?;
+            let run = &mut pending[index];
+            let id = &run.id;
+            let l = &run.lease;
+            let granted = run.granted;
+            if v["progress"] == *id {
                 let stage = v["phase"].as_str().ok_or("missing phase")?;
                 if !crate::history::known(stage) || v.as_object().map(|o| o.len()) != Some(2) {
                     return Err("invalid phase".into());
@@ -163,15 +252,15 @@ impl Batch {
                 report(l, stage);
                 continue;
             }
-            if v["intent"] == id {
-                if granted || !permit(db, l, now())? {
-                    return Err("permission denied".into());
+            if v["intent"] == *id {
+                if granted {
+                    return Err("duplicate intent".into());
                 }
-                writeln!(input, "{}", json!({"grant":id}))?;
-                granted = true;
+                run.granted = permit(db, l, now())?;
+                writeln!(input, "{}", json!({"grant":run.granted.then_some(id)}))?;
                 continue;
             }
-            if v["id"] != id {
+            if v["id"] != *id {
                 return Err("stale worker".into());
             }
             let code = v["code"].as_str().unwrap_or("");
@@ -226,13 +315,21 @@ impl Batch {
                 // A diagnostic is optional. The terminal transaction has priority.
                 let _ = crate::history::capture(db, l.id, l.generation, &v);
             }
-            return Ok((
-                if valid { code } else { "CONTRACT_INVALID" }.to_owned(),
-                writes,
-            ));
+            let code = if valid {
+                code
+            } else if v["error"] == true {
+                "BROWSER_UNAVAILABLE"
+            } else {
+                "CONTRACT_INVALID"
+            };
+            run.finish(db, code, writes)?;
+            report(l, "finished");
+            pending.swap_remove(index);
+            if pending.is_empty() {
+                break;
+            }
         }
-        self.worker = None;
-        Ok(("TIMEOUT".into(), -1))
+        Ok(())
     }
 }
 impl Drop for Worker {

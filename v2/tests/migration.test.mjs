@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import {
   mkdtempSync,
+  mkdirSync,
   rmSync,
   readFileSync,
   writeFileSync,
@@ -210,6 +211,61 @@ test("private snapshot restores to a paused copy without replay or inherited per
     0,
   );
   snapshot.close();
+  const after = join(root, "post"),
+    before = join(out, "snapshot.sqlite"),
+    newer = join(after, "snapshot.sqlite"),
+    rolled = join(root, "rolled");
+  const live = new DatabaseSync(src);
+  live.exec(
+    "UPDATE actions SET confirmed=1; INSERT INTO actions VALUES('later-action',99,1,10,0),('done-action',101,1,11,1)",
+  );
+  live.close();
+  assert.equal(call("backup-lab", src, after).status, 0);
+  const recovery = call("rollback-lab", before, newer, rolled);
+  assert.equal(recovery.status, 0, recovery.stderr);
+  assert.deepEqual(JSON.parse(recovery.stdout), {
+    actions: 3,
+    unresolved: 1,
+    restoredPaused: true,
+  });
+  assert.doesNotMatch(recovery.stdout, /later-action|done-action/);
+  const restoredDb = new DatabaseSync(join(rolled, "runner.sqlite"));
+  assert.equal(
+    restoredDb
+      .prepare("SELECT confirmed FROM actions WHERE key='fake-action'")
+      .get().confirmed,
+    1,
+  );
+  assert.equal(
+    restoredDb.prepare("SELECT job FROM actions WHERE key='later-action'").get()
+      .job,
+    0,
+  );
+  assert.ok(
+    restoredDb
+      .prepare("SELECT value FROM preferences WHERE name='paused_at'")
+      .get(),
+  );
+  restoredDb.close();
+  assert.equal(call("rollback-lab", before, newer, rolled).status, 1);
+  const other = join(root, "other");
+  mkdirSync(other);
+  assert.equal(call("--list-sites", "--user-data", other).status, 0);
+  const unrelated = join(root, "unrelated"),
+    denied = join(root, "refused");
+  assert.equal(
+    call("backup-lab", join(other, "runner.sqlite"), unrelated).status,
+    0,
+  );
+  assert.equal(
+    call("rollback-lab", before, join(unrelated, "snapshot.sqlite"), denied)
+      .status,
+    1,
+  );
+  assert.ok(!existsSync(denied));
+  writeFileSync(newer + ".sha256", "0".repeat(64));
+  assert.equal(call("rollback-lab", before, newer, denied).status, 1);
+  assert.ok(!existsSync(denied));
 });
 
 test("archive cleanup protects latest, altered, unrecognized and linked snapshots", async (t) => {

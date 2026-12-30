@@ -357,10 +357,52 @@ pub fn stage_selected_channels(source: &Path, dest: &Path, selected: &[String]) 
 /// Private SQLite snapshots are intentionally separate from portable rules.
 /// Never replace the live DB. Restore only into a newly created directory.
 pub fn snapshot_lab(source: &Path, destination: &Path, restore: bool) -> Result<Value> {
+    copy_lab(source, destination, restore, None)
+}
+
+fn lineage(db: &Connection) -> Result<String> {
+    let value: String = db.query_row(
+        "SELECT value FROM preferences WHERE name='database_lineage'",
+        [],
+        |r| r.get(0),
+    )?;
+    if value.len() != 32 || !value.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err("invalid database lineage".into());
+    }
+    Ok(value)
+}
+
+pub fn rollback_lab(before: &Path, after: &Path, destination: &Path) -> Result<Value> {
+    for file in [before, after] {
+        if !file
+            .with_added_extension("sha256")
+            .symlink_metadata()?
+            .is_file()
+        {
+            return Err("sealed snapshots required".into());
+        }
+    }
+    verify(after)?;
+    let newer = read(after)?;
+    check(&newer)?;
+    copy_lab(before, destination, true, Some(&newer))
+}
+
+fn copy_lab(
+    source: &Path,
+    destination: &Path,
+    restore: bool,
+    after: Option<&Connection>,
+) -> Result<Value> {
     if restore {
         verify(source)?;
     }
     let original = read(source)?;
+    if let Some(after) = after {
+        if lineage(&original)? != lineage(after)? {
+            return Err("snapshots belong to different databases".into());
+        }
+    }
     for table in [
         "actions",
         "jobs",
@@ -392,7 +434,9 @@ pub fn snapshot_lab(source: &Path, destination: &Path, restore: bool) -> Result<
         return Err("insufficient disk space".into());
     }
     builder.create(destination)?;
-    let name = if restore {
+    let name = if after.is_some() {
+        "rollback.staging"
+    } else if restore {
         "runner.sqlite"
     } else {
         "snapshot.sqlite"
@@ -414,6 +458,22 @@ pub fn snapshot_lab(source: &Path, destination: &Path, restore: bool) -> Result<
           UPDATE deliveries SET state='cancelled' WHERE state IN ('pending','sending');
           UPDATE channels SET enabled=0;",
         )?;
+        if let Some(newer) = after {
+            // Newer job numbers can be reused by the old database. Only the
+            // logical action key crosses the boundary, never a job reference.
+            let mut stmt = newer.prepare("SELECT key,stamp,confirmed FROM actions")?;
+            let mut incoming = stmt.query([])?;
+            let mut merge=tx.prepare("INSERT INTO actions(key,job,generation,stamp,confirmed) VALUES(?,0,0,?,?)
+                ON CONFLICT(key) DO UPDATE SET confirmed=max(actions.confirmed,excluded.confirmed),stamp=max(actions.stamp,excluded.stamp)")?;
+            while let Some(row) = incoming.next()? {
+                let key: String = row.get(0)?;
+                let confirmed: i64 = row.get(2)?;
+                if key.is_empty() || !matches!(confirmed, 0 | 1) {
+                    return Err("invalid action".into());
+                }
+                merge.execute(rusqlite::params![key, row.get::<_, i64>(1)?, confirmed])?;
+            }
+        }
         tx.commit()?;
         check(&target)?;
     }
@@ -423,6 +483,13 @@ pub fn snapshot_lab(source: &Path, destination: &Path, restore: bool) -> Result<
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     drop(target);
+    if after.is_some() {
+        let ready = destination.join("runner.sqlite");
+        if ready.try_exists()? {
+            return Err("destination occupied".into());
+        }
+        fs::rename(destination.join(name), ready)?;
+    }
     if !restore {
         seal(&destination.join(name))?;
     }
