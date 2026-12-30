@@ -22,6 +22,7 @@ for (const file of [
   "scenario.mjs",
   "checkin.mjs",
   "worker.mjs",
+  "legacy.mjs",
   "browsers.mjs",
   "record.mjs",
   "tests/lab.mjs",
@@ -47,6 +48,17 @@ buildSync({
   external: ["playwright"],
   outfile: join(assets, "paths.mjs"),
 });
+cpSync(
+  "src/main/automation/script-runner.ts",
+  join(assets, "script-runner.ts"),
+);
+const esbuildDir = realpathSync("node_modules/esbuild");
+const platformPackage = "@esbuild/" + process.platform + "-" + process.arch;
+const native = createRequire(join(esbuildDir, "package.json")).resolve(
+  platformPackage +
+    (process.platform === "win32" ? "/esbuild.exe" : "/bin/esbuild"),
+);
+cpSync(native, join(assets, "esbuild" + extension));
 const playwright = realpathSync("node_modules/playwright");
 const core = dirname(
   createRequire(join(playwright, "index.js")).resolve(
@@ -54,12 +66,15 @@ const core = dirname(
   ),
 );
 for (const [name, src] of [
+  ["esbuild", esbuildDir],
   ["playwright", playwright],
   ["playwright-core", core],
 ]) {
   cpSync(src, join(assets, "node_modules", name), {
     recursive: true,
-    filter: (p) => !p.startsWith(join(src, "node_modules")),
+    filter: (p) =>
+      !p.startsWith(join(src, "node_modules")) &&
+      !(src === esbuildDir && p === join(src, "bin")),
   });
 }
 if (mac) {
@@ -78,6 +93,7 @@ if (mac) {
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>`,
   );
+  execFileSync("codesign", ["--force", "--sign", "-", join(assets, "esbuild")]);
   for (const exe of ["node", "runnerctl"])
     execFileSync("codesign", ["--force", "--sign", "-", join(bin, exe)]);
   execFileSync("codesign", ["--force", "--sign", "-", app]);

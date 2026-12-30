@@ -49,3 +49,4 @@ CREATE TABLE IF NOT EXISTS visit_options(site TEXT PRIMARY KEY REFERENCES catalo
 CREATE TABLE IF NOT EXISTS attempt_trace(
  job INTEGER,generation INTEGER,entries TEXT NOT NULL,PRIMARY KEY(job,generation),
  FOREIGN KEY(job,generation) REFERENCES attempts(job,generation) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS delivery_queue ON deliveries(state,channel,next_try);

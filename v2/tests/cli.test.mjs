@@ -106,3 +106,36 @@ test("browser inventory is read-only and returns availability only", () => {
   ]);
   assert.ok(Object.values(inventory).every((v) => typeof v === "boolean"));
 });
+
+test("legacy trials need explicit trust and distinguish normal returns from check-ins", () => {
+  const run = (input, ...args) =>
+    spawnSync(
+      process.env.RUNNER_CTL || "target/debug/runnerctl",
+      ["legacy-trial", ...args],
+      { input, encoding: "utf8", timeout: 35000 },
+    );
+  assert.notEqual(run("throw Error()").status, 0);
+  for (const [body, ok, length] of [
+    [
+      'await expect(page.getByRole("button")).toBeVisible();log.error("private");return false',
+      true,
+      0,
+    ],
+    ['const value:string="x".repeat(1001);return {message:value}', true, 1000],
+    ['throw Error("private")', false, 0],
+  ]) {
+    const proc = run(
+      "export default async function run({page,log,config,expect}: AutomationContext){" +
+        body +
+        "}",
+      "--trusted-stdin",
+    );
+    assert.equal(proc.status, ok ? 0 : 1);
+    assert.ok(!proc.stdout.includes("private"));
+    const r = JSON.parse(proc.stdout);
+    assert.equal(r.version, "legacy-ts/v1");
+    assert.equal(r.code, ok ? "EXECUTED" : "SCRIPT_ERROR");
+    assert.equal(r.writes, 0);
+    assert.equal((r.message || "").length, length);
+  }
+});

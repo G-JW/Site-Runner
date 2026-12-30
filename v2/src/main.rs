@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 use rusqlite::Connection;
 use serde_json::{json, Value};
+use site_runner_lab::service_log::{record, Event};
 use site_runner_lab::{
     channels,
     dashboard::*,
@@ -48,6 +49,7 @@ struct Core {
     tx: Sender<Request>,
     recorder: site_runner_lab::runner::Recorder,
     batch: Mutex<Batch>,
+    senders: Mutex<Vec<std::thread::JoinHandle<()>>>,
     path: std::path::PathBuf,
     preview: Mutex<Option<site_runner_lab::history::Preview>>,
     status: Mutex<Value>,
@@ -381,20 +383,18 @@ fn cycle(h: &AppHandle, db: &mut Connection, req: Option<Request>) -> engine::Re
         manual::run_next(db, &mut h.state::<Core>().batch.lock().unwrap())?;
     }
     if let Some(config) = &h.state::<Core>().settings {
-        let mut queues = std::collections::BTreeMap::new();
-        for job in notify::take(db, now())? {
-            queues
-                .entry(job.message.channel.clone())
-                .or_insert_with(Vec::new)
-                .push(job);
-        }
-        for (_, jobs) in queues {
+        let core = h.state::<Core>();
+        let mut senders = core.senders.lock().unwrap();
+        senders.retain(|handle| !handle.is_finished());
+        for job in notify::take_ready(db, now())? {
             let app = h.clone();
             let config = config.clone();
-            std::thread::spawn(move || {
-                for job in jobs {
-                    let m = &job.message;
-                    let result = if m.channel == "desktop" {
+            let tx = core.tx.clone();
+            let message = job.message.clone();
+            let task = std::thread::spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let m = &message;
+                    if m.channel == "desktop" {
                         let h = app.clone();
                         let day = m.day.clone();
                         channels::desktop(m, move || {
@@ -407,17 +407,12 @@ fn cycle(h: &AppHandle, db: &mut Connection, req: Option<Request>) -> engine::Re
                         })
                     } else {
                         config.mobile(m)
-                    };
-                    if app
-                        .state::<Core>()
-                        .tx
-                        .send(Request::Receipt(job, result.0, result.1))
-                        .is_err()
-                    {
-                        break;
                     }
-                }
+                }))
+                .unwrap_or((0, None));
+                let _ = tx.send(Request::Receipt(job, result.0, result.1));
             });
+            senders.push(task);
         }
     } else if !h.state::<Core>().paused_channels {
         notify::drain(db, now(), |_| (200, None))?;
@@ -642,6 +637,7 @@ fn main() {
                 rendered: AtomicBool::new(false),
                 recorder: Default::default(),
                 batch: Mutex::new(Batch::default()),
+                senders: Mutex::new(Vec::new()),
             });
             #[cfg(target_os = "macos")]
             {
@@ -698,13 +694,32 @@ fn main() {
                 h.get_webview_window("main").unwrap().close()?;
             }
             std::thread::spawn(move || {
+                let log = |event| {
+                    if !smoke {
+                        record(&dir, event)
+                    }
+                };
+                log(Event::Start);
+                if paused_channels {
+                    log(Event::ChannelsPaused)
+                }
                 let mut request = None;
                 let mut exit = 0;
                 loop {
+                    match &request {
+                        Some(Request::Wake) => log(Event::Wake),
+                        Some(Request::Receipt(_, status, _)) if !(200..300).contains(status) => {
+                            log(Event::DeliveryFailed)
+                        }
+                        _ => {}
+                    }
                     let wait = match cycle(&h, &mut db, request) {
                         Ok(wait) => wait,
                         Err(e) => {
-                            eprintln!("{e}");
+                            log(Event::CycleFailed);
+                            if smoke {
+                                eprintln!("{e}");
+                            }
                             publish(&h, &db, Some(e.to_string()));
                             if smoke {
                                 exit = 2;
@@ -728,6 +743,19 @@ fn main() {
                 }
                 *h.state::<Core>().batch.lock().unwrap() = Batch::default();
                 let _ = manual::cancel(&db);
+                h.state::<Core>().recorder.cancel();
+                for task in std::mem::take(&mut *h.state::<Core>().senders.lock().unwrap()) {
+                    let _ = task.join();
+                }
+                // Only persist outstanding receipts. Do not enqueue fresh work on shutdown.
+                for request in rx.try_iter() {
+                    if let Request::Receipt(job, status, retry) = request {
+                        if notify::record(&db, job, now(), status, retry).is_err() {
+                            exit = 1
+                        }
+                    }
+                }
+                log(Event::Stop);
                 drop(db);
                 drop(lock);
                 if smoke {

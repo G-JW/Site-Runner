@@ -1032,3 +1032,55 @@ fn trace_accepts_only_known_stages_and_cleans_up() {
     clean(&db, &p, 9000000).unwrap();
     assert_eq!(count(&db, "attempt_trace"), 0);
 }
+
+#[test]
+fn desktop_outbox_does_not_overlap_one_channel_or_spin() {
+    use crate::{dashboard, notify};
+    let mut db = setup();
+    for channel in ["mobile", "mobile", "desktop"] {
+        notify::enqueue_test(&db, channel, 10).unwrap();
+    }
+    let work = notify::take_ready(&mut db, 11).unwrap();
+    assert_eq!(work.len(), 2);
+    assert!(notify::take_ready(&mut db, 12).unwrap().is_empty());
+    assert!(dashboard::delay(&db).unwrap() > 0);
+    for job in work {
+        notify::record(&db, job, 13, 200, None).unwrap();
+    }
+    assert_eq!(dashboard::delay(&db).unwrap(), 0);
+    let second = notify::take_ready(&mut db, 14).unwrap();
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].message.channel, "mobile");
+}
+
+#[test]
+fn service_log_rotates_three_archives_and_refuses_links() {
+    use crate::service_log::{append, Event};
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("lab-log-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    for i in 0..6 {
+        append(&dir, i, Event::Wake, 1).unwrap();
+    }
+    for i in 0..4 {
+        let name = if i == 0 {
+            "service.log".into()
+        } else {
+            format!("service.log.{i}")
+        };
+        let path = dir.join(name);
+        let line = fs::read_to_string(&path).unwrap();
+        assert_eq!(line, format!("{} wake\n", 5 - i));
+        fs::remove_file(path).unwrap();
+    }
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    #[cfg(unix)]
+    {
+        let link = dir.join("service.log");
+        std::os::unix::fs::symlink(dir.join("elsewhere"), &link).unwrap();
+        assert!(append(&dir, 7, Event::Wake, 1024).is_err());
+        assert!(!dir.join("elsewhere").exists());
+        fs::remove_file(link).unwrap();
+    }
+    fs::remove_dir(dir).unwrap();
+}

@@ -80,11 +80,23 @@ pub struct Outgoing {
     pub tries: usize,
 }
 pub fn take(db: &mut Connection, now: i64) -> Result<Vec<Outgoing>> {
+    claim_batch(db, now, false)
+}
+pub fn take_ready(db: &mut Connection, now: i64) -> Result<Vec<Outgoing>> {
+    claim_batch(db, now, true)
+}
+fn claim_batch(db: &mut Connection, now: i64, one_per_channel: bool) -> Result<Vec<Outgoing>> {
     let tx = db.transaction()?;
     let db = &tx;
     let mut work = vec![];
     db.execute_batch("UPDATE deliveries SET state='cancelled' WHERE state='pending' AND NOT EXISTS(SELECT 1 FROM channels c WHERE c.id=deliveries.channel AND c.enabled AND c.revision=deliveries.revision)")?;
-    let queue=db.prepare("SELECT e.id,d.channel,e.kind,e.reason,e.snapshot,e.resolved,e.created,d.tries FROM deliveries d JOIN events e ON e.id=d.event WHERE d.state='pending' AND d.next_try<=? ORDER BY e.kind='daily',e.id,d.channel LIMIT 100")?.query_map([now],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,bool>(5)?,r.get::<_,i64>(6)?,r.get::<_,usize>(7)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let queue=db.prepare("WITH ready AS (
+      SELECT e.id,d.channel,e.kind,e.reason,e.snapshot,e.resolved,e.created,d.tries,
+             row_number() OVER(PARTITION BY d.channel ORDER BY e.kind='daily',e.id) position
+      FROM deliveries d JOIN events e ON e.id=d.event
+      WHERE d.state='pending' AND d.next_try<=?1
+      AND NOT EXISTS(SELECT 1 FROM deliveries busy WHERE busy.channel=d.channel AND busy.state='sending')
+    ) SELECT * FROM ready WHERE NOT ?2 OR position=1 ORDER BY kind='daily',id,channel LIMIT 100")?.query_map(params![now,one_per_channel],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,bool>(5)?,r.get::<_,i64>(6)?,r.get::<_,usize>(7)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     for (id, channel, kind, code, snapshot, resolved, created, tries) in queue {
         let m = message(
             id,

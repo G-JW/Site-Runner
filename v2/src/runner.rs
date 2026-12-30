@@ -277,3 +277,11 @@ pub fn install_managed() -> Result<()> {
     }
     Ok(())
 }
+
+pub fn legacy_trial() -> Result<i32> {
+    let status = node_command("legacy.mjs")?
+        .env_remove("ESBUILD_BINARY_PATH")
+        .arg("--trusted-stdin")
+        .status()?;
+    Ok(status.code().unwrap_or(1))
+}

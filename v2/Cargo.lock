@@ -3280,6 +3280,7 @@ dependencies = [
  "dirs 6.0.0",
  "fs2",
  "iana-time-zone",
+ "libc",
  "mac-notification-sys",
  "notify-rust",
  "rusqlite",

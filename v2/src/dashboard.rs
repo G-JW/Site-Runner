@@ -81,7 +81,7 @@ pub fn delay(db: &Connection) -> Result<u64> {
     delay_with_channels(db, true)
 }
 pub fn delay_with_channels(db: &Connection, enabled: bool) -> Result<u64> {
-    let at:Option<i64>=db.query_row("SELECT MIN(ts) FROM (SELECT MIN(due) ts FROM jobs WHERE state='pending' AND json_extract(spec,'$.source') NOT IN ('trial','manual') UNION ALL SELECT MIN(next_try) FROM deliveries WHERE state='pending' AND ?)",[enabled],|r|r.get(0))?;
+    let at:Option<i64>=db.query_row("SELECT MIN(ts) FROM (SELECT MIN(due) ts FROM jobs WHERE state='pending' AND json_extract(spec,'$.source') NOT IN ('trial','manual') UNION ALL SELECT MIN(next_try) FROM deliveries d WHERE d.state='pending' AND ? AND NOT EXISTS(SELECT 1 FROM deliveries busy WHERE busy.channel=d.channel AND busy.state='sending'))",[enabled],|r|r.get(0))?;
     Ok((at.unwrap_or(now() + 900) - now()).clamp(0, 900) as u64)
 }
 fn rows(db: &Connection, sql: &str) -> Result<Value> {

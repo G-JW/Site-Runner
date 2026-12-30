@@ -11,6 +11,7 @@ pub mod migration;
 pub mod notify;
 pub mod planner;
 pub mod runner;
+pub mod service_log;
 pub mod soak;
 pub mod templates;
 #[cfg(test)]

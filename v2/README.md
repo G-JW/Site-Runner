@@ -82,3 +82,15 @@ save_draft 复用 validate 参数，默认拒绝。设置里可按 CLI 或 MCP �
 `runnerctl browsers` 只报告浏览器是否存在，`runnerctl install-chromium` 显式安装托管 Chromium 到验证版专用缓存。设置中也可在检查后确认下载。没有可用的指定浏览器时任务会失败，不会自动切换登录环境。
 
 在自动化编辑器中选择“只访问”可设置 0–60000 毫秒停留时间和验证页检测。此模式只打开模拟页面，不申请签到许可。关闭检测时，访问成功仅表示页面已就绪。
+
+## 旧脚本兼容试运行
+
+`runnerctl legacy-trial --trusted-stdin` 从标准输入读取最多 1 MiB 的旧版 TypeScript，在临时 Edge 上下文打开本机模拟签到页，提供 page、log、空 config 与 expect。仅供已审阅的可信代码使用。脚本在本机 Node 进程中运行，可以访问本机文件和网络。页面路由限制不构成代码沙箱。请勿传入外部未审脚本、账号或凭据，返回说明会写入标准输出。
+
+正常返回（包括 false）标记为 EXECUTED，仅代表执行成功。抛错报告 SCRIPT_ERROR，log 只计数，返回说明上限为 1000 字符。此命令不接入自动调度、Agent、业务签到或日报。示例只验证模拟按钮可见性。
+
+```sh
+printf '%s' 'export default async function run({ page, expect }) { await expect(page.getByRole("button")).toBeVisible(); return false; }' | runnerctl legacy-trial --trusted-stdin
+```
+
+桌面核心在验证版数据目录记录 service.log，按 10 MiB 轮换并保留三份归档。仅记录 Unix 秒和固定事件类型。不同通知渠道可同时投递，同一渠道一次只发一条。明确退出时等待在途发送结束并保存回执，系统通知的点击监听不阻止退出。

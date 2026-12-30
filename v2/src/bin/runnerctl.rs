@@ -17,6 +17,12 @@ fn main() -> engine::Result<()> {
         println!("{}", site_runner_lab::runner::browser_status()?);
         return Ok(());
     }
+    if mode == "legacy-trial" {
+        if args.next().as_deref() != Some("--trusted-stdin") || args.next().is_some() {
+            std::process::exit(2);
+        }
+        std::process::exit(site_runner_lab::runner::legacy_trial()?);
+    }
     if mode == "portable" {
         std::process::exit(site_runner_lab::runner::portable(args)?);
     }
